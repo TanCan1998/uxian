@@ -1801,7 +1801,7 @@ internal object SettingsPanel {
             root.addView(
                 UiKit.hintView(
                     ctx,
-                    "只决定什么时候跑。跑什么由上一条「立即执行」里的功能清单决定，" +
+                    "自动执行总开关和频率只决定什么时候跑；执行哪些功能由「立即执行」的逐项开关决定；" +
                         "限流或遇到人机验证时会整轮顺延。",
                     12f,
                 ),

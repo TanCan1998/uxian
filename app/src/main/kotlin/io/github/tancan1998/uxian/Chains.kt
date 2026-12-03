@@ -270,7 +270,7 @@ object Chains {
      *   101 → play.sign.in.home 查 → play.sign.in 签
      *   110 → mini.game.sign.in.query 查 → play.sign.in(playId=110) 签
      */
-    fun signIn(ctx: Context): Result {
+    private fun signIn(ctx: Context): Result {
         return rec(ctx, "signIn") {
             signInInner(ctx)
         }
@@ -340,7 +340,7 @@ object Chains {
      * 顺序有讲究（callbook 4.9）：先领能量，喂养要消耗能量；
      * 答完题会再冒出一个能量气泡，所以最后再领一次。
      */
-    fun forest(ctx: Context): Result {
+    private fun forest(ctx: Context): Result {
         return rec(ctx, "forest") {
             forestInner(ctx)
         }
@@ -631,7 +631,7 @@ object Chains {
      * 两个接口都必须带 `asac`（缺了报 FAIL_SYS_BIZPARAM_MISSED「服务竟然出错」），
      * 参数按两个接口分别取；公开配置没有对应包装器时明确跳过。
      */
-    fun cash(ctx: Context): Result {
+    private fun cash(ctx: Context): Result {
         return rec(ctx, "cash") {
             // 顺序很重要：**先做任务再拆红包** —— 任务完成会发红包（redEnvNum+1），
             // 拆红包读的是同一份状态；反过来做，这轮拿到的红包要等下一轮才拆。
@@ -650,7 +650,7 @@ object Chains {
     }
 
     /** 现金停留奖励属于独立 Oliver 场景，不能混入 7066 的任务引擎。 */
-    fun cashStay(ctx: Context): Result = rec(ctx, "cashstay") {
+    private fun cashStay(ctx: Context): Result = rec(ctx, "cashstay") {
         val r = Result("现金停留任务")
         val existing = tasksInner(ctx, CASH_SCENE)
         for (step in existing.steps) r.steps.add(step)
@@ -901,7 +901,7 @@ object Chains {
      * `task[]` 目前是空数组（这账号没有可做的会员任务），所以先把「领活跃经验」
      * 做掉；`task[]` 有内容时把字段打进日志，下一轮照着补 trigger。
      */
-    fun member(ctx: Context): Result {
+    private fun member(ctx: Context): Result {
         return rec(ctx, "member") {
             val r = Result("会员中心")
             try {
@@ -1011,7 +1011,7 @@ object Chains {
      * 目前只接「进频道/桌面入口」这类（channel_revisit）—— 实测
      * `revisit.complete` 回 `{"result":true}`；`level` 类要等抓到游戏内的上报接口。
      */
-    fun gameTasks(ctx: Context): Result {
+    private fun gameTasks(ctx: Context): Result {
         return rec(ctx, "game") {
             val r = Result("闲鱼游戏")
             try {
@@ -1328,21 +1328,18 @@ object Chains {
      *
      * 每个查询各自兜底：一个接口挂了不影响其它三个数字。
      */
-    @JvmStatic
-    fun refreshUserData(ctx: Context): String {
-        var ok = 0
+    private fun refreshUserData(ctx: Context) {
         // 闲鱼币：寻宝地图的 userInfo.coinNum（最权威的余额来源）
-        try {
+        if (ChainPlan.isEnabled(ctx, "treasure")) try {
             val ui = refreshMap(ctx)
             val coin = int(ui?.opt("coinNum"))
             if (coin > 0) {
                 UserData.coin(ctx, coin)
-                ok++
             }
         } catch (ignored: Throwable) {
         }
         // 现金红包
-        try {
+        if (ChainPlan.isEnabled(ctx, "cash")) try {
             val asac = requireAsacQuiet(ctx, BusinessParams.CASH_MAIN)
             val m = call(
                 ctx, "mtop.idle.play.signin.cash.main", "1.0", data("asac" to asac),
@@ -1351,30 +1348,26 @@ object Chains {
                 ctx, int(m.opt("signCashNum")), int(m.opt("signCashThreshold")),
                 int(m.opt("redEnvNum")),
             )
-            ok++
         } catch (ignored: Throwable) {
         }
         // 游戏币
-        try {
+        if (ChainPlan.isEnabled(ctx, "game")) try {
             val pt = call(ctx, "mtop.taobao.idle.mini.game.point.withdraw.query", "1.0", data())
             UserData.point(ctx, int(pt.opt("gamePointBalance")))
-            ok++
         } catch (ignored: Throwable) {
         }
         // 等级/经验
-        try {
+        if (ChainPlan.isEnabled(ctx, "experience")) try {
             val h = call(
                 ctx, "mtop.idle.user.level.page.head", "1.0", data("ipId" to "107", "topNum" to 5),
             )
             UserData.level(ctx, int(h.opt("level")), int(h.opt("exp")))
-            ok++
         } catch (ignored: Throwable) {
         }
-        return "数据 $ok/4"
     }
 
     /** 活跃经验独立于会员 cube 活动；即使活动无任务也必须检查。 */
-    fun experience(ctx: Context): Result = rec(ctx, "experience") {
+    private fun experience(ctx: Context): Result = rec(ctx, "experience") {
         val r = Result("活跃经验")
         try {
             val head = call(ctx, "mtop.idle.user.level.page.head", "1.0", data("ipId" to "107", "topNum" to 5))
@@ -1426,7 +1419,7 @@ object Chains {
      *   - diceNum=0 时先做任务攒骰子，不能硬掷
      *   - 每掷一次位置就变，必须重新 refresh 再掷下一次
      */
-    fun treasure(ctx: Context, maxRolls: Int = 3): Result {
+    private fun treasure(ctx: Context, maxRolls: Int = 3): Result {
         return rec(ctx, "treasure") {
             treasureInner(ctx, maxRolls)
         }
@@ -1655,7 +1648,7 @@ object Chains {
      * `LOCKED` 未解锁）。判据：**当前圈数 ≥ 档位圈数且不是 AWARD** 才领 ——
      * 提前领只会拿到一个业务错误，白挨一次请求。
      */
-    fun cycle(ctx: Context): Result {
+    private fun cycle(ctx: Context): Result {
         return rec(ctx, "cycle") {
             val r = Result("圈数挑战池")
             try {
@@ -1717,7 +1710,7 @@ object Chains {
      * 骰子类不在这一条里用 —— 它们要在寻宝地图的 roll 里带 `diceId`，
      * 由 [treasureInner] 自动消耗，这里只报数量。
      */
-    fun props(ctx: Context): Result {
+    private fun props(ctx: Context): Result {
         return rec(ctx, "props") {
             val r = Result("背包")
             try {
@@ -1797,7 +1790,7 @@ object Chains {
      *
      * 领奖需要 `asac`（缺了 FAIL_SYS_BIZPARAM_MISSED），所以整条链先预检。
      */
-    fun tasks(ctx: Context, scene: Int = TASK_SCENE): Result {
+    private fun tasks(ctx: Context, scene: Int = TASK_SCENE): Result {
         return rec(ctx, "tasks") {
             tasksInner(ctx, scene)
         }
@@ -1991,7 +1984,7 @@ object Chains {
      *   oliver   → `deliveryId`（数字）+ `sceneId`
      *   joy      → `activityId` + `taskId`（数字）+ `awardIndexList`（字符串）
      */
-    fun challenge(ctx: Context): Result {
+    private fun challenge(ctx: Context): Result {
         return rec(ctx, "challenge") {
             challengeInner(ctx)
         }
@@ -2086,7 +2079,7 @@ object Chains {
      *
      * 签到接口幂等：已签返回 `signStatus=ALREADY_SIGNED`，按跳过处理。
      */
-    fun circle(ctx: Context): Result {
+    private fun circle(ctx: Context): Result {
         return rec(ctx, "circle") {
             circleInner(ctx)
         }
@@ -2247,7 +2240,7 @@ object Chains {
      * 看视频任务（「看15秒视频立即领奖」actionType=VISIT、action 是
      * `fleamarket://showAds`）同走 trigger→benefit，视频本身不在判定链里。
      */
-    fun countdown(ctx: Context, scene: Int = TASK_SCENE): Result {
+    private fun countdown(ctx: Context, scene: Int = TASK_SCENE): Result {
         return rec(ctx, "countdown") {
             countdownInner(ctx, scene)
         }
@@ -2684,7 +2677,19 @@ object Chains {
 
     private fun executePlan(ctx: Context, name: String): List<Result> {
         val out = ArrayList<Result>()
+        var ran = false
         for (entry in ChainPlan.select(name)) {
+            // 每条链启动前读取开关：已开始的链不会被强行中断，尚未开始的会跳过。
+            if (!entry.isEnabled(ctx)) {
+                val detail = "功能开关已关闭"
+                val r = Result(entry.title)
+                r.skip("执行", detail)
+                r.state = "已关闭"
+                out.add(r)
+                Protocol.State.logLine("跳过：${entry.title}（$detail）")
+                RunProgress.result(entry.title, "执行", detail, true, true)
+                continue
+            }
             if (ApiInit.paused(ctx) || Thread.currentThread().isInterrupted) {
                 val r = Result(entry.title)
                 r.skip("执行", if (ApiInit.paused(ctx)) "当前暂停，本轮剩余功能未执行" else "执行已中断")
@@ -2694,6 +2699,7 @@ object Chains {
             }
             Protocol.State.logLine("执行：${entry.title}")
             RunProgress.step("正在执行：" + entry.title)
+            ran = true
             addSafe(out, entry.title) {
                 when (entry.id) {
                     "signin" -> signIn(ctx)
@@ -2715,7 +2721,7 @@ object Chains {
             }
         }
         // 在所有奖励处理后刷新快照；暂停/中断后不能再发查询请求。
-        if (out.isNotEmpty() && !ApiInit.paused(ctx) && !Thread.currentThread().isInterrupted) {
+        if (ran && !ApiInit.paused(ctx) && !Thread.currentThread().isInterrupted) {
             RunProgress.step("正在更新我的数据")
             refreshUserData(ctx)
         }

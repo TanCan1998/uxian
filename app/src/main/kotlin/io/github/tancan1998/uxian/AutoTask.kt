@@ -275,6 +275,7 @@ object AutoTask {
             else if (r.skipped) skip++
             else ok++
         }
+        if (res.isNotEmpty() && res.all { it.state == "已关闭" }) return "$label 所选功能均已关闭"
         if (ok == 0 && bad == 0 && mixed == 0) {
             // 全都在跳过：如实说「没事可做」，别写成「0 成」让人以为坏了
             return label + " 无事可做（" + skip + " 条链）"
