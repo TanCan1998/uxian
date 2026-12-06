@@ -83,10 +83,10 @@ object ResponseFilter {
         val ctx: Context = Protocol.State.app ?: return
 
         try {
-            if (api.contains("idlemessage.session.sync") &&
-                Prefs.get(ctx, Prefs.FILTER_SERVICE, true)
-            ) {
-                filterServiceSessions(json)
+            if (api.contains("idlemessage.session.sync")) {
+                val rules = if (Prefs.get(ctx, Prefs.HIDE_NOTICE_SESSION, false))
+                    KeywordRules.parse(KeywordRules.raw(ctx)) else emptyList()
+                filterServiceSessions(json, rules)
             }
             if (api.contains("idlehome.home") || api.contains("home.nextfresh")) {
                 maybeDumpFeed(ctx, api, json)
@@ -228,37 +228,49 @@ object ResponseFilter {
      *
      * 现在的判据：只剔除明确的服务/系统会话类型，其余一律保留。
      * 拿不准就保留 —— 宁可漏过滤，也不能清空用户的聊天列表。
+     *
+     * 消息页会话过滤：关键词优先，服务号过滤作为可选的附加规则。
+     *
+     * 关键词来自设置页「隐藏关键词」（每行一条、模糊匹配），命中判据是这条会话
+     * 界面上能看到的文字（昵称、备注、摘要）。这一层是宿主自己解析响应的必经点，
+     * 改动直接反映到消息列表 —— 2026-12-06 实测它在当前宿主版本上确实会执行，
+     * 而 sendMtop / sqflite 那两层不会被调用，所以过滤放在这里。
      */
     @Throws(Exception::class)
-    private fun filterServiceSessions(root: JSONObject) {
+    private fun filterServiceSessions(root: JSONObject, rules: List<String>) {
         val arr = root.optJSONArray("sessions") ?: return
+        val context = Protocol.State.app ?: return
+        val filterService = Prefs.get(context, Prefs.FILTER_SERVICE, true)
+        if (rules.isEmpty() && !filterService) return
         val keep = JSONArray()
+        val removed = StringBuilder()
+        var ruleHit = 0
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            if (isServiceSession(item)) continue
-            keep.put(item)
-        }
-        if (keep.length() != arr.length()) {
-            // 诊断：记录被删的昵称，确认没误删真人
-            val removed = StringBuilder()
-            for (i in 0 until arr.length()) {
-                val it = arr.optJSONObject(i)
-                if (it == null || !isServiceSession(it)) continue
-                val se = it.optJSONObject("session")
-                val u = se?.optJSONObject("userInfo")
+            val hitRule = KeywordRules.firstHit(item, rules)
+            if (hitRule != null) {
+                ruleHit++
+                removed.append(hitRule).append(':')
+                    .append(item.optJSONObject("session")?.optString("sessionId", "?")).append(' ')
+                continue
+            }
+            if (filterService && isServiceSession(item)) {
+                val se = item.optJSONObject("session")
                 removed.append(if (se == null) "?" else se.optString("sessionType"))
                     .append(':')
-                    .append(if (u == null) "?" else u.optString("nick", ""))
+                    .append(se?.optJSONObject("userInfo")?.optString("nick", "") ?: "?")
                     .append(' ')
+                continue
             }
-            root.put("sessions", keep)
-            // 累计到「消息页过滤服务号」，适配性页显示历史拦截数
-            HookState.hit("message")
-            Protocol.State.tapLog("filter:sessions ${arr.length()}->${keep.length()}")
-            Protocol.State.logLine(
-                "消息过滤 ${arr.length()}->${keep.length()} 删: " + removed.toString().trim(),
-            )
+            keep.put(item)
         }
+        if (keep.length() == arr.length()) return
+        root.put("sessions", keep)
+        if (ruleHit > 0) HookState.hit("notice") else HookState.hit("message")
+        Protocol.State.tapLog("filter:sessions ${arr.length()}->${keep.length()}")
+        Protocol.State.logLine(
+            "消息过滤 ${arr.length()}->${keep.length()} 删: " + removed.toString().trim(),
+        )
     }
 
     /**

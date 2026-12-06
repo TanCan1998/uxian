@@ -280,6 +280,17 @@ internal object SettingsPanel {
                 Protocol.State.capFilter,
             ),
         )
+        g1.addView(divider(ctx))
+        g1.addView(
+            rowSwitch(
+                ctx, "按关键词隐藏会话", "匹配会话名、昵称和摘要，重启闲鱼后生效",
+                Prefs.HIDE_NOTICE_SESSION, false, null, HookState.feature("notice").installed.isNotEmpty(), null,
+            ),
+        )
+        g1.addView(divider(ctx))
+        g1.addView(rowNav(ctx, "隐藏关键词", KeywordRules.summary(ctx), Runnable {
+            KeywordPanel.show(activity)
+        }))
         page.addView(g1)
 
         // ---- 外观与隐私 ----

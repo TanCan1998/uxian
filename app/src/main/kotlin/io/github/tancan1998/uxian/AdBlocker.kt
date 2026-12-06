@@ -108,15 +108,25 @@ object AdBlocker {
             return false
         }
         var any = false
-        // 这三个是拉广告的入口，全部拦掉
-        val names = arrayOf("loadSplashAd", "loadSplashAdHotStart", "requestAsyncSplashAd", "requestAndShow")
-        for (name in names) {
-            val m = HookKit.findByName(cls, name)
-            val ok = HookKit.install(
-                module, F_SPLASH, name, m,
-                HookKit.skipVoid(F_SPLASH, name) { enabled() },
-            )
-            if (ok) any = true
+        // loadSplashAd(Activity) 委派到 (Activity, boolean)；宿主也会直接调用后者。
+        // 按完整签名挂这两个入口，不让反射遍历顺序决定覆盖范围。
+        val methods = try {
+            cls.declaredMethods
+        } catch (t: Throwable) {
+            HookState.failed(F_SPLASH, "SplashAdController", "方法签名不可读：" + t.javaClass.simpleName)
+            return false
+        }
+        for (target in SplashTargets.controller) {
+            var exact: java.lang.reflect.Method? = null
+            for (candidate in methods) {
+                if (target.matches(candidate)) {
+                    exact = candidate
+                    break
+                }
+            }
+            if (HookKit.install(module, F_SPLASH, target.label, exact,
+                    HookKit.skipVoid(F_SPLASH, target.label) { enabled() },
+                )) any = true
         }
         return any
     }

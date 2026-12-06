@@ -115,6 +115,11 @@ class NewEntry : XposedModule() {
         hookSearchActivity(cl)
         MtopHooks.hookMtopInstance(this, cl)
         MtopHooks.hookMtopInit(this, cl)
+        try {
+            MessageStoreHook.install(this, cl)
+        } catch (t: Throwable) {
+            Log.w(TAG, "MessageStoreHook.install failed: $t")
+        }
     }
 
     // ---------------------------------------------------------------- provider
