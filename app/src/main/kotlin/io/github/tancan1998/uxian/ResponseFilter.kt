@@ -266,7 +266,7 @@ object ResponseFilter {
         }
         if (keep.length() == arr.length()) return
         root.put("sessions", keep)
-        if (ruleHit > 0) HookState.hit("notice") else HookState.hit("message")
+        if (ruleHit > 0) HookState.hit("msgstore") else HookState.hit("message")
         Protocol.State.tapLog("filter:sessions ${arr.length()}->${keep.length()}")
         Protocol.State.logLine(
             "消息过滤 ${arr.length()}->${keep.length()} 删: " + removed.toString().trim(),

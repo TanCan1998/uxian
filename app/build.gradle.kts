@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.tancan1998.uxian"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11061732
-        versionName = "1.1"
+        versionCode = 11061733
+        versionName = "1.2"
     }
 
     buildTypes {

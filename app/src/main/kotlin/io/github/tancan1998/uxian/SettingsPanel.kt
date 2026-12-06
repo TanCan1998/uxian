@@ -284,7 +284,7 @@ internal object SettingsPanel {
         g1.addView(
             rowSwitch(
                 ctx, "按关键词隐藏会话", "匹配会话名、昵称和摘要，重启闲鱼后生效",
-                Prefs.HIDE_NOTICE_SESSION, false, null, HookState.feature("notice").installed.isNotEmpty(), null,
+                Prefs.HIDE_NOTICE_SESSION, false, null, HookState.feature("msgstore").installed.isNotEmpty(), null,
             ),
         )
         g1.addView(divider(ctx))
