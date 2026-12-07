@@ -22,6 +22,9 @@ object Prefs {
     @JvmField val HIDE_NOTICE_SESSION = "hide_notice_session"
     @JvmField val STATIC_SPLASH = "static_splash"
 
+    /** 保存商品原图（无水印）：水印在 Flutter 侧画，保存时改用详情响应里的 CDN 原图地址。 */
+    @JvmField val SAVE_WITHOUT_WATERMARK = "save_without_watermark"
+
     /**
      * 搜索结果去广告（2026-11-01 重新实现）。
      *
@@ -147,7 +150,8 @@ object Prefs {
     /** 无头读写用的全部开关键（顺序即展示顺序） */
     @JvmField
     val ALL = arrayOf(
-        SKIP_SPLASH, SKIP_SHAKE, FILTER_SERVICE, HIDE_NOTICE_SESSION, FILTER_SEARCH_AD, KINGKONG_HIDE,
+        SKIP_SPLASH, SKIP_SHAKE, FILTER_SERVICE, HIDE_NOTICE_SESSION, FILTER_SEARCH_AD, SAVE_WITHOUT_WATERMARK,
+        KINGKONG_HIDE,
         SKIP_UPGRADE, BLOCK_TRACK, BLOCK_UTDID, AUTO_START,
         DARK_FORCE, TRAFFIC, MODULE_LOG, DEBUG, PROCESS_SUPPRESS, HTTP_DEBUG,
     )
@@ -168,6 +172,7 @@ object Prefs {
         FILTER_SERVICE -> true
         HIDE_NOTICE_SESSION -> false
         FILTER_SEARCH_AD -> false   // 由用户确认开启，避免误删普通商品
+        SAVE_WITHOUT_WATERMARK -> true     // 原图本身不含水印，默认开启无副作用
         KINGKONG_HIDE -> false
         SKIP_UPGRADE -> true        // 只拦静默检查，主动检查放行
         BLOCK_TRACK -> false        // 埋点是研究素材，默认放行

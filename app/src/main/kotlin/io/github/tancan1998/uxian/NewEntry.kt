@@ -269,6 +269,13 @@ class NewEntry : XposedModule() {
                         } catch (ignored: Throwable) {
                         }
                         c.addRow(arrayOf<Any>("probe", chain.getArg(0).toString()))
+                        // 商品原图提取结果（无界面核对用）
+                        try {
+                            val f = PhotoOrigin.latest()
+                            c.addRow(arrayOf<Any>("photoOrigin",
+                                if (f == null) "none" else f.itemId + ":" + f.urls.size + ":" + f.urls.first()))
+                        } catch (ignored: Throwable) {
+                        }
                         var i = 0
                         synchronized(Protocol.State.tap) {
                             for (t in Protocol.State.tap) {

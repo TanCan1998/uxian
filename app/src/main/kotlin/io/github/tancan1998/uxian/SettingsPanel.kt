@@ -296,6 +296,15 @@ internal object SettingsPanel {
         // ---- 外观与隐私 ----
         section(ctx, page, "外观与隐私")
         val g2 = card(ctx)
+        g2.addView(rowSwitch(
+            ctx, "保存图片无水印", "商品图改用 CDN 原图保存，原图本身不含水印",
+            Prefs.SAVE_WITHOUT_WATERMARK, true, null, true, null,
+        ))
+        g2.addView(divider(ctx))
+        g2.addView(rowNav(ctx, "商品原图", photoSummary(activity), Runnable {
+            PhotoPanel.show(activity)
+        }))
+        g2.addView(divider(ctx))
         g2.addView(rowNav(ctx, "金刚位排序", KingkongOrder.summary(ctx), Runnable {
             KingkongPanel.show(activity, reopen[0])
         }))
@@ -1039,6 +1048,16 @@ internal object SettingsPanel {
         } catch (t: Throwable) {
             ""
         }
+
+    /** 「商品原图」行右侧：抓到的原图数量 */
+    private fun photoSummary(activity: Activity): String {
+        return try {
+            val found = PhotoOrigin.latest()
+            if (found == null) "打开商品详情后可用" else found.urls.size.toString() + " 张"
+        } catch (t: Throwable) {
+            "打开商品详情后可用"
+        }
+    }
 
     /** 执行记录行右侧：最近一次的时间（`05:02`），没有就留空 */
     private fun lastRunText(activity: Activity): String? {

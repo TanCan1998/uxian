@@ -82,6 +82,15 @@ object ResponseFilter {
         }
         val ctx: Context = Protocol.State.app ?: return
 
+        // 商品原图：详情响应里带明文 CDN 地址，记下来供「保存图片无水印」用。
+        // 只读旁路，不改 json、不改返回值；钩子沿用本类已有的挂载点，不新增 hook。
+        if (api.contains("detail")) {
+            try {
+                PhotoOrigin.offer(json)
+            } catch (ignored: Throwable) {
+            }
+        }
+
         try {
             if (api.contains("idlemessage.session.sync")) {
                 val rules = if (Prefs.get(ctx, Prefs.HIDE_NOTICE_SESSION, false))
@@ -239,6 +248,7 @@ object ResponseFilter {
     @Throws(Exception::class)
     private fun filterServiceSessions(root: JSONObject, rules: List<String>) {
         val arr = root.optJSONArray("sessions") ?: return
+        Log.i(TAG, "filter:sessions called n=" + arr.length())
         val context = Protocol.State.app ?: return
         val filterService = Prefs.get(context, Prefs.FILTER_SERVICE, true)
         if (rules.isEmpty() && !filterService) return
