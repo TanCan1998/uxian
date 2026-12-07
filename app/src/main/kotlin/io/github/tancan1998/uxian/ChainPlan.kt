@@ -1,8 +1,18 @@
 package io.github.tancan1998.uxian
 
+import android.content.Context
+
 /** 自动、手动与无头入口共用的顺序；任务先产出奖励，再消耗资源、领取衍生奖励。 */
 object ChainPlan {
-    class Entry(val id: String, val title: String, val desc: String, val recurring: Boolean = true)
+    class Entry(val id: String, val title: String, val desc: String, val recurring: Boolean = true) {
+        val enabledKey = "chain_enabled_$id"
+
+        // 旧版没有逐项开关；未设置时保持原有执行行为。
+        fun isEnabled(ctx: Context): Boolean = Prefs.get(ctx, enabledKey, true)
+    }
+
+    fun isEnabled(ctx: Context, id: String): Boolean =
+        entries.firstOrNull { it.id == id }?.isEnabled(ctx) == true
 
     // 手写 ArrayList，避免 R8 对集合字面量的历史兼容问题。
     val entries = ArrayList<Entry>()

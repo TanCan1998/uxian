@@ -20,24 +20,28 @@ import android.widget.TextView
  */
 object RunProgressPanel {
 
-    fun launch(activity: Activity, ctx: Context, name: String, title: String, btn: TextView): Boolean {
+    fun launch(
+        activity: Activity, ctx: Context, name: String, title: String, btn: TextView,
+        resetButton: () -> Unit = { UiKit.resetRunButton(btn, "执行") },
+    ): Boolean {
         // 已有一轮在跑：直接把进度页拉回来，不重复启动。
         val active = RunProgress.latest
         if (active != null && active.running) {
             show(activity, active)
             return true
         }
+        btn.text = "执行中"
         val session = Chains.startManual(ctx.applicationContext ?: ctx, name, title)
-        bindButton(session, btn)
+        bindButton(session, resetButton)
         show(activity, session)
         return true
     }
 
     /** 执行结束回调：按钮恢复可点，不靠轮询线程。 */
-    private fun bindButton(session: RunProgress.Session, btn: TextView) {
+    private fun bindButton(session: RunProgress.Session, resetButton: () -> Unit) {
         val done = Runnable {
             Handler(Looper.getMainLooper()).post(Runnable {
-                try { UiKit.resetRunButton(btn, "执行") } catch (_: Throwable) {}
+                try { resetButton() } catch (_: Throwable) {}
             })
         }
         session.onFinish(done)

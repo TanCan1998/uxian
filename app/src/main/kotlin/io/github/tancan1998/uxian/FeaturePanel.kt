@@ -6,7 +6,6 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
-import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -19,7 +18,7 @@ import android.widget.TextView
  *
  * ## 布局（用户明确要求）
  *
- * 每项一行：`标题  说明…………  [执行]`
+ * 每项一行：`标题  说明…………  [开关] [执行]`
  * 说明内联在标题后面，不再单独占一行 —— 见 [SettingsPanel.rowAction] 的注释。
  *
  * ## 交互约束（用户明确要求，都是被否定过的方向）
@@ -28,8 +27,7 @@ import android.widget.TextView
  *  - 执行过程逐条显示（用户要看到停在哪一步），不能只有「成功/失败」
  *  - 二级页面复用 [PanelDialog] 的外壳，跟面板同一套观感
  *
- * 线程模型：mtop 调用全在后台线程，结果回主线程。点击期间按钮置灰，
- * 防止重复提交（签到幂等，但掷骰子不是）。
+ * 手动与自动共用开关；已关闭的功能不提供「执行」入口。
  */
 object FeaturePanel {
 
@@ -43,7 +41,7 @@ object FeaturePanel {
         val p = UiKit.dp(ctx, 12f)
         box.setPadding(p, UiKit.dp(ctx, 2f), p, p)
 
-        val tip = UiKit.hintView(ctx, "选择要执行的功能，过程会逐条显示", 12f)
+        val tip = UiKit.hintView(ctx, "关闭后，手动和自动执行都会跳过该功能；已开始的功能不会中断。", 12f)
         tip.setPadding(UiKit.dp(ctx, 4f), 0, UiKit.dp(ctx, 4f), UiKit.dp(ctx, 8f))
         box.addView(tip)
 
@@ -55,6 +53,12 @@ object FeaturePanel {
         // 所以先占位、页面立即可见，结果回来再往里填。
         val slot = UiKit.column(ctx)
         box.addView(slot)
+        val warnings = ArrayList<Pair<ChainPreflight.Check, View>>()
+        fun updateWarnings() {
+            for ((check, view) in warnings) {
+                view.visibility = if (check.isRelevant(ctx)) View.VISIBLE else View.GONE
+            }
+        }
         Thread {
             val notReady = ArrayList<ChainPreflight.Check>()
             try {
@@ -71,81 +75,47 @@ object FeaturePanel {
                     val w = UiKit.warnBar(ctx, c.name + "：" + c.hint)
                     UiKit.marginBottom(ctx, w, 6f)
                     slot.addView(w)
+                    warnings.add(Pair(c, w))
                 }
+                updateWarnings()
             }
         }.start()
 
-        for (it in ITEMS) box.addView(itemRow(activity, it))
+        for (it in ITEMS) box.addView(itemRow(activity, it, ::updateWarnings))
 
         PanelDialog.show(
             activity, "逐项执行", PanelDialog.scrollWrap(ctx, box),
-            // 12 项固定内容本来就占满屏；AUTO 会先按内容量一次高度，
-            // 内容接近屏高时窗口比屏幕还高，顶部被顶出屏幕露出黑条。
-            // 固定比例撑满，内容多就在内部滚动。
             ratio = PanelDialog.AUTO,
         )
     }
 
-    /** 一行功能：标题 + 内联说明 + 「执行」按钮 */
-    private fun itemRow(activity: Activity, item: ChainPlan.Entry): View {
-        val ctx: Context = activity
-        val th = Theme.of(ctx)
-
-        val row = LinearLayout(ctx)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        val pad = UiKit.dp(ctx, 12f)
-        row.setPadding(pad, UiKit.dp(ctx, 10f), pad, UiKit.dp(ctx, 10f))
-        row.background = UiKit.roundRect(th.card(), UiKit.dp(ctx, 10f).toFloat())
-        val rlp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        )
-        rlp.bottomMargin = UiKit.dp(ctx, 8f)
-        row.layoutParams = rlp
-
-        // 标题 + 说明拼进同一个 TextView，说明用 hint 色 + 小一号
-        val label = TextView(ctx)
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        val sb = android.text.SpannableStringBuilder(item.title)
-        sb.setSpan(
-            android.text.style.StyleSpan(Typeface.BOLD), 0, item.title.length,
-            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-        sb.setSpan(
-            android.text.style.ForegroundColorSpan(th.text()), 0, item.title.length,
-            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-        if (item.desc.isNotEmpty()) {
-            val at = sb.length
-            sb.append("  ").append(item.desc)
-            sb.setSpan(
-                android.text.style.ForegroundColorSpan(th.hint()), at, sb.length,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-            )
-            sb.setSpan(
-                android.text.style.RelativeSizeSpan(0.8f), at, sb.length,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-            )
+    /** 一行功能：复用设置面板的开关样式，关闭后禁用单项执行。 */
+    private fun itemRow(activity: Activity, item: ChainPlan.Entry, onChange: () -> Unit): View {
+        val btn = UiKit.pillButton(activity, "执行")
+        fun updateButton() {
+            val enabled = item.isEnabled(activity)
+            btn.isEnabled = enabled
+            btn.alpha = if (enabled) 1f else 0.4f
+            btn.text = if (enabled) "执行" else "已关闭"
         }
-        label.text = sb
-        row.addView(
-            label,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
-
-        val btn = UiKit.pillButton(ctx, "执行")
-        btn.setOnClickListener {
-            // 执行中再次点击 = 回到步骤页；结束后按钮由回调恢复，无需置灰。
-            btn.text = "执行中"
-            RunProgressPanel.launch(activity, ctx, item.id, item.title, btn)
-        }
+        val row = SettingsPanel.rowSwitch(
+            activity, item.title, item.desc, item.enabledKey, true, null, true,
+            SettingsPanel.OnToggle { _, _ ->
+                updateButton()
+                onChange()
+            },
+        ) as LinearLayout
+        row.background = UiKit.roundRect(Theme.of(activity).card(), UiKit.dp(activity, 10f).toFloat())
+        UiKit.marginBottom(activity, row, 8f)
         val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         )
-        lp.leftMargin = UiKit.dp(ctx, 10f)
+        lp.leftMargin = UiKit.dp(activity, 8f)
         row.addView(btn, lp)
+        btn.setOnClickListener {
+            RunProgressPanel.launch(activity, activity, item.id, item.title, btn, ::updateButton)
+        }
+        updateButton()
         return row
     }
 

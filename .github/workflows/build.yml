@@ -56,6 +56,8 @@ jobs:
           cp "build/new/U闲.apk" "dist/uxian.apk"
           cd dist
           sha256sum uxian.apk > SHA256SUMS
+      - name: Verify task switches across execution modes
+        run: sh tools/task-switch-tests/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uxian-apk
