@@ -2,12 +2,9 @@ package io.github.tancan1998.uxian
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -16,333 +13,197 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.roundToInt
 
-/**
- * 全局悬浮入口。
- *
- * 为什么不申请 `SYSTEM_ALERT_WINDOW`：本模块只活在闲鱼进程里，用户要的
- * 「随时能开面板」也只发生在闲鱼内部。挂到当前 Activity 的 decorView 上，
- * 属于应用自己的窗口，天然有权限，也不会留下系统级浮窗。
- *
- * 配色沿用原入口（与面板同一套 [Theme]）：正常态黄底黑字 + 黄色光晕，
- * 调试态蓝底白字 + 蓝色光晕，随调试开关实时切换。
- *
- * 位置按**屏幕比例**记忆：换页面、旋转、重启 App 都回到原处。
- * 闲鱼自己的设置页不显示 —— 那里已经有「U 闲」分组，不必重复。
- */
+/** 闲鱼窗口内的悬浮入口。位置按可拖动范围的比例保存。 */
 internal object FloatingEntry {
-
     private const val TAG_BALL = "xysidecar-ball"
-    private const val KEY_X = "float_x"           // 比例 0..100
-    private const val KEY_Y = "float_y"           // 比例 0..100
-    private const val KEY_ALPHA = "float_alpha"   // 20..100
-    private const val KEY_SIZE = "float_size"     // 百分比，100 = 基准 36dp
-
-    /** 大小调节范围（百分比）。下限保证可点，上限不挡太多内容 */
+    private const val KEY_X = "float_x"
+    private const val KEY_Y = "float_y"
+    private const val KEY_ALPHA = "float_alpha"
+    private const val KEY_SIZE = "float_size"
+    private const val BASE_DP = 36f
+    private const val LONG_PRESS_MS = 5000L
     const val MIN_SIZE = 70
     const val MAX_SIZE = 160
-    private const val BASE_DP = 36f
 
-    /** 球直径：44dp —— 比原入口图标大一圈，好拖好点，又不挡内容 */
-    fun sizePercent(ctx: Context): Int {
-        val v = Prefs.getInt(ctx, KEY_SIZE, 100)
-        if (v <= 0) return 100
-        return max(MIN_SIZE, min(MAX_SIZE, v))
-    }
+    fun sizePercent(ctx: Context): Int =
+        Prefs.getInt(ctx, KEY_SIZE, 100).takeIf { it > 0 }?.coerceIn(MIN_SIZE, MAX_SIZE) ?: 100
 
     fun setSizePercent(ctx: Context, percent: Int) {
-        Prefs.setInt(ctx, KEY_SIZE, max(MIN_SIZE, min(MAX_SIZE, percent)))
+        Prefs.setInt(ctx, KEY_SIZE, percent.coerceIn(MIN_SIZE, MAX_SIZE))
     }
 
-    private fun sizePx(ctx: Context): Int =
-        UiKit.dp(ctx, BASE_DP * sizePercent(ctx) / 100f)
+    fun alpha(ctx: Context): Float =
+        (Prefs.getInt(ctx, KEY_ALPHA, 100).takeIf { it > 0 }?.coerceIn(20, 100) ?: 100) / 100f
 
-    /**
-     * 光晕向外扩散的距离。
-     *
-     * 原入口画在 25dp 的小图标上，9dp 占比够大；悬浮球是 44dp，
-     * 同样 9dp 只剩一条边，看起来像纯色描边（实测踩到）。
-     * 这里放大到 18dp，让球外有足够的渐变跨度。
-     */
-    private fun glowPx(ctx: Context): Int = 0
+    fun setAlpha(ctx: Context, percent: Int) {
+        Prefs.setInt(ctx, KEY_ALPHA, percent.coerceIn(20, 100))
+    }
 
-    /** 外层容器直径：球 + 两侧光晕。位置与拖动都按它算，才不会压边 */
-    private fun boxPx(ctx: Context): Int = sizePx(ctx) + glowPx(ctx) * 2
+    fun refreshAll() {
+        val activity = UiInjector.current() ?: return
+        attach(activity)
+    }
+
+    fun attach(activity: Activity) {
+        try {
+            val decor = activity.window.decorView as? FrameLayout ?: return
+            val existing = decor.findViewWithTag<View>(TAG_BALL)
+            if (existing is TextView && existing.parent === decor) {
+                applyLook(existing, decor)
+                return
+            }
+            // 热重载时，上一版的外层容器可能仍留在窗口里。
+            if (existing?.parent === decor) decor.removeView(existing)
+
+            val ball = TextView(activity)
+            ball.tag = TAG_BALL
+            ball.gravity = Gravity.CENTER
+            ball.text = "U"
+            ball.setTypeface(Typeface.DEFAULT_BOLD)
+            ball.isFocusable = true
+            ball.setOnClickListener { SettingsPanel.show(activity) }
+            val touch = BallTouch(activity, decor, ball)
+            ball.setOnTouchListener(touch)
+            ball.addOnAttachStateChangeListener(touch)
+            val size = sizePx(activity)
+            val layout = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT)
+            val edge = edgePx(activity)
+            placeFromPrefs(layout, decor, edge)
+            decor.addView(ball, layout)
+            applyLook(ball, decor)
+            if (decor.width == 0 || decor.height == 0) {
+                ball.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                    override fun onLayoutChange(
+                        view: View, left: Int, top: Int, right: Int, bottom: Int,
+                        oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+                    ) {
+                        view.removeOnLayoutChangeListener(this)
+                        placeFromPrefs(layout, decor, edge)
+                        view.layoutParams = layout
+                    }
+                })
+            }
+        } catch (failure: Throwable) {
+            Log.w("xysidecar", "float attach failed", failure)
+        }
+    }
+
+    private fun sizePx(ctx: Context): Int = UiKit.dp(ctx, BASE_DP * sizePercent(ctx) / 100f)
 
     private fun edgePx(ctx: Context): Int = UiKit.dp(ctx, 6f)
 
-    fun alpha(ctx: Context): Float {
-        val v = Prefs.getInt(ctx, KEY_ALPHA, 100)
-        // 0 视为「没设置过」：早期版本把缺省写成了 0，
-        // 若按 20% 下限处理，球会一直半透明（实测踩到）。
-        if (v <= 0) return 1f
-        return max(20, min(100, v)).toFloat() / 100f
+    private fun placeFromPrefs(layout: FrameLayout.LayoutParams, decor: FrameLayout, edge: Int) {
+        val ctx = decor.context
+        val x = Prefs.getInt(ctx, KEY_X, 92).coerceIn(0, 100)
+        val y = Prefs.getInt(ctx, KEY_Y, 58).coerceIn(0, 100)
+        layout.leftMargin = edge + (span(decor.width, layout.width, edge) * x / 100f).roundToInt()
+        layout.topMargin = edge + (span(decor.height, layout.height, edge) * y / 100f).roundToInt()
     }
 
-    fun setAlpha(ctx: Context, percent: Int) {
-        Prefs.setInt(ctx, KEY_ALPHA, max(20, min(100, percent)))
-    }
+    private fun span(extent: Int, size: Int, edge: Int): Int = (extent - size - 2 * edge).coerceAtLeast(0)
 
-    /** 设置变化后立刻让当前页面重挂/摘掉 */
-    fun refreshAll() {
-        try {
-            val act = UiInjector.current() ?: return
-            attach(act)
-        } catch (ignored: Throwable) {
-        }
-    }
-
-    /**
-     * 闲鱼自己的设置页不显示悬浮球。
-     *
-     * 判据：页面上同时存在「个人」「交易」「卖家服务」这类分组标题。
-     * 只看类名不可靠 —— 宿主把设置页换过实现，标题是纯 View。
-     */
-    fun attach(activity: Activity) {
-        try {
-            val decor = activity.window?.decorView as? ViewGroup ?: return
-            val existing = decor.findViewWithTag<View>(TAG_BALL)
-            if (existing != null) {
-                // 已挂载：只刷新外观与尺寸，不重建（重建会丢拖动中的状态）
-                applyLook(existing, activity)
-                return
-            }
-            val ball = mount(activity, decor)
-            val lp = ball.layoutParams as? FrameLayout.LayoutParams
-                ?: FrameLayout.LayoutParams(boxPx(activity), boxPx(activity))
-            lp.gravity = Gravity.TOP or Gravity.START
-            val pos = position(activity, decor)
-            lp.leftMargin = pos[0]
-            lp.topMargin = pos[1]
-            decor.addView(ball, lp)
-            // 首次 addView 时 decor 可能还没测量（宽高为 0），
-            // 位置会退化成 (edge, edge) 并被误存成 0,0。这里在真正布局后再定位一次。
-            ball.post {
-                val size = boxPx(activity)
-                val edge = edgePx(activity)
-                val w = decor.width
-                val h = decor.height
-                if (w > size + edge * 2 && h > size + edge * 2) {
-                    val fresh = position(activity, decor)
-                    val flp = ball.layoutParams as? FrameLayout.LayoutParams ?: return@post
-                    flp.leftMargin = fresh[0]
-                    flp.topMargin = fresh[1]
-                    ball.layoutParams = flp
-                }
-            }
-            ball.postDelayed(Runnable { relocate(activity, decor, ball) }, 240L)
-        } catch (t: Throwable) {
-            android.util.Log.w("xysidecar", "float attach failed: $t")
-        }
-    }
-
-    private fun build(activity: Activity): View {
-        val ctx: Context = activity
-        val ball = TextView(ctx)
-        ball.tag = TAG_BALL
-        ball.gravity = Gravity.CENTER
-        ball.text = "U"
-        ball.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-        ball.setTypeface(Typeface.DEFAULT_BOLD)
-        paint(ball, ctx)
-        ball.isClickable = true
-        ball.isLongClickable = true
-        ball.setOnClickListener { SettingsPanel.show(activity) }
-        ball.setOnLongClickListener {
-            UiInjector.toggleDebugPublic(it)
-            paint(ball, ctx)
-            true
-        }
-        ball.setOnTouchListener(DragListener(activity, ball))
-        return ball
-    }
-
-    /** 黄底黑字 / 调试蓝底白字；透明度与文字一并跟随 */
-    private fun paint(v: View, ctx: Context) {
+    private fun applyLook(ball: TextView, decor: FrameLayout) {
+        val ctx = ball.context
         val debug = Prefs.get(ctx, Prefs.DEBUG, false)
-        val tv = v as? TextView
-        tv?.setTextColor(if (debug) ThemeColors.ON_DEBUG_ACCENT else ThemeColors.ON_ACCENT)
-        // 字号随球体缩放，避免大球配小字
-        tv?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * sizePercent(ctx) / 100f)
-        val bg = GradientDrawable()
-        bg.shape = GradientDrawable.OVAL
-        bg.setColor(if (debug) ThemeColors.DEBUG_ACCENT else ThemeColors.ACCENT)
-        bg.setStroke(UiKit.dp(ctx, 1f), if (debug) 0x33FFFFFF else 0x22000000)
-        v.background = bg
-        v.alpha = alpha(ctx)
-        val wrap = v.parent as? GlowHost
-        wrap?.setGlow(if (debug) ThemeColors.DEBUG_GLOW else 0xFFFFD84D.toInt())
-    }
-
-    /**
-     * 尺寸 + 外观一起刷新：拖动滑条时立即生效，不用重启宿主。
-     * 只改 layoutParams 与绘制属性，不重建 View，拖动中的状态不丢。
-     */
-    fun applyLook(host: View, activity: Activity) {
-        try {
-            val size = sizePx(activity)
-            val inner = (host as? ViewGroup)?.getChildAt(0)
-            if (inner != null) {
-                val ilp = inner.layoutParams as? FrameLayout.LayoutParams
-                if (ilp != null && (ilp.width != size || ilp.height != size)) {
-                    ilp.width = size
-                    ilp.height = size
-                    inner.layoutParams = ilp
-                }
-            }
-            val lp = host.layoutParams as? FrameLayout.LayoutParams
-            val box = boxPx(activity)
-            if (lp != null && (lp.width != box || lp.height != box)) {
-                lp.width = box
-                lp.height = box
-                host.layoutParams = lp
-            }
-            if (inner != null) paint(inner, activity)
-            host.requestLayout()
-            host.invalidate()
-        } catch (ignored: Throwable) {
+        ball.setTextColor(if (debug) ThemeColors.ON_DEBUG_ACCENT else ThemeColors.ON_ACCENT)
+        ball.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * sizePercent(ctx) / 100f)
+        ball.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (debug) ThemeColors.DEBUG_ACCENT else ThemeColors.ACCENT)
+            setStroke(UiKit.dp(ctx, 1f), if (debug) 0x33FFFFFF else 0x22000000)
         }
-    }
+        ball.alpha = alpha(ctx)
 
-    /** 读取记忆位置（比例 → 像素），并夹在可视区域内 */
-    private fun position(activity: Activity, decor: ViewGroup): IntArray {
-        val ctx: Context = activity
-        val size = boxPx(ctx)
+        val layout = ball.layoutParams as FrameLayout.LayoutParams
+        val size = sizePx(ctx)
+        if (layout.width == size && layout.height == size) return
+        layout.width = size
+        layout.height = size
         val edge = edgePx(ctx)
-        val w = decor.width.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
-        val h = decor.height.takeIf { it > 0 } ?: ctx.resources.displayMetrics.heightPixels
-        val fx = Prefs.getInt(ctx, KEY_X, 92).toFloat() / 100f
-        val fy = Prefs.getInt(ctx, KEY_Y, 58).toFloat() / 100f
-        val x = ((w - size - edge * 2) * fx).toInt() + edge
-        val y = ((h - size - edge * 2) * fy).toInt() + edge
-        return intArrayOf(clamp(x, edge, w - size - edge), clamp(y, edge, h - size - edge))
+        layout.leftMargin = layout.leftMargin.coerceIn(edge, edge + span(decor.width, size, edge))
+        layout.topMargin = layout.topMargin.coerceIn(edge, edge + span(decor.height, size, edge))
+        ball.layoutParams = layout
     }
 
-    private fun relocate(activity: Activity, decor: ViewGroup, ball: View) {
-        val ctx: Context = activity
-        val size = boxPx(ctx)
-        val edge = edgePx(ctx)
-        val w = decor.width
-        val h = decor.height
-        if (w <= 0 || h <= 0) return
-        val lp = ball.layoutParams as? FrameLayout.LayoutParams ?: return
-        lp.leftMargin = clamp(lp.leftMargin, edge, max(edge, w - size - edge))
-        lp.topMargin = clamp(lp.topMargin, edge, max(edge, h - size - edge))
-        ball.layoutParams = lp
-    }
+    private class BallTouch(
+        private val activity: Activity,
+        private val decor: FrameLayout,
+        private val ball: TextView,
+    ) : View.OnTouchListener, View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = Unit
 
-    private fun clamp(v: Int, lo: Int, hi: Int): Int = if (hi < lo) lo else max(lo, min(hi, v))
-
-    /**
-     * 光晕容器：光晕画在球外侧，向外渐隐。
-     * 与原入口 [UiInjector] 里的 GlowWrap 同一套渐变参数。
-     */
-    private class GlowHost(c: Context) : FrameLayout(c) {
-        private val gp = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var curGlow = 0
-
-        init {
-            setWillNotDraw(false)
-            clipChildren = false
-            clipToPadding = false
+        override fun onViewDetachedFromWindow(view: View) {
+            ball.removeCallbacks(longPress)
         }
 
-        fun setGlow(color: Int) {
-            curGlow = color
-            invalidate()
-        }
-
-
-    }
-
-    /** 拖动 + 点击判定：位移超过阈值才算拖动，否则交给 click */
-    private class DragListener(private val activity: Activity, private val ball: View) :
-        View.OnTouchListener {
+        private val slop = UiKit.dp(activity, 6f)
+        private val edge = edgePx(activity)
         private var downX = 0f
         private var downY = 0f
         private var startLeft = 0
         private var startTop = 0
         private var dragging = false
+        private var suppressClick = false
+        private val longPress = Runnable {
+            if (ball.isAttachedToWindow && ball.hasWindowFocus() && ball.isShown) {
+                suppressClick = true
+                UiInjector.toggleDebugPublic(ball)
+                applyLook(ball, decor)
+            }
+        }
 
-        override fun onTouch(v: View, event: MotionEvent): Boolean {
-            val decor = activity.window?.decorView as? ViewGroup ?: return false
-            val wrap = ball.parent as? View ?: return false
-            val lp = wrap.layoutParams as? FrameLayout.LayoutParams ?: return false
+        override fun onTouch(view: View, event: MotionEvent): Boolean {
+            val layout = ball.layoutParams as FrameLayout.LayoutParams
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    startLeft = lp.leftMargin
-                    startTop = lp.topMargin
+                    startLeft = layout.leftMargin
+                    startTop = layout.topMargin
                     dragging = false
+                    suppressClick = false
                     ball.alpha = 1f
+                    ball.removeCallbacks(longPress)
+                    ball.postDelayed(longPress, LONG_PRESS_MS)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    ball.removeCallbacks(longPress)
+                    suppressClick = true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount != 1 || suppressClick) return true
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
-                    if (!dragging && (abs(dx) > UiKit.dp(activity, 6f) ||
-                            abs(dy) > UiKit.dp(activity, 6f))) dragging = true
+                    if (!dragging && (abs(dx) > slop || abs(dy) > slop)) {
+                        dragging = true
+                        ball.removeCallbacks(longPress)
+                    }
                     if (dragging) {
-                        val size = boxPx(activity)
-                        val edge = edgePx(activity)
-                        lp.leftMargin = clamp((startLeft + dx).toInt(), edge,
-                            max(edge, decor.width - size - edge))
-                        lp.topMargin = clamp((startTop + dy).toInt(), edge,
-                            max(edge, decor.height - size - edge))
-                        wrap.layoutParams = lp
+                        layout.leftMargin = (startLeft + dx).roundToInt()
+                            .coerceIn(edge, edge + span(decor.width, layout.width, edge))
+                        layout.topMargin = (startTop + dy).roundToInt()
+                            .coerceIn(edge, edge + span(decor.height, layout.height, edge))
+                        ball.layoutParams = layout
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    ball.removeCallbacks(longPress)
                     ball.alpha = alpha(activity)
                     if (dragging) {
-                        save(activity, decor, lp)
-                        return true
+                        val spanX = span(decor.width, layout.width, edge)
+                        val spanY = span(decor.height, layout.height, edge)
+                        if (spanX > 0) Prefs.setInt(activity, KEY_X,
+                            ((layout.leftMargin - edge) * 100f / spanX).roundToInt())
+                        if (spanY > 0) Prefs.setInt(activity, KEY_Y,
+                            ((layout.topMargin - edge) * 100f / spanY).roundToInt())
+                    } else if (!suppressClick && event.actionMasked == MotionEvent.ACTION_UP) {
+                        ball.performClick()
                     }
                 }
             }
-            return false
+            return true
         }
-
-        /** 存比例而不是像素：换机型、旋转、重启都能回到相对位置 */
-        private fun save(activity: Activity, decor: ViewGroup, lp: FrameLayout.LayoutParams) {
-            try {
-                val edge = edgePx(activity)
-                val size = boxPx(activity)
-                val spanX = decor.width - size - edge * 2
-                val spanY = decor.height - size - edge * 2
-                if (spanX > 0) Prefs.setInt(activity, KEY_X,
-                    (((lp.leftMargin - edge).toFloat() / spanX) * 100).toInt().coerceIn(0, 100))
-                if (spanY > 0) Prefs.setInt(activity, KEY_Y,
-                    (((lp.topMargin - edge).toFloat() / spanY) * 100).toInt().coerceIn(0, 100))
-            } catch (ignored: Throwable) {
-            }
-        }
-    }
-
-    /** 组装：光晕容器（外层）+ 球（内层），外层负责拖动，球负责点击 */
-    fun mount(activity: Activity, decor: ViewGroup): View {
-        val ctx: Context = activity
-        val host = GlowHost(ctx)
-        host.tag = TAG_BALL
-        val size = sizePx(ctx)
-        val pad = glowPx(ctx)
-        // 先把光晕色设好，再建球 —— 之前顺序反了：build() 里 paint() 时
-        // 球还没有父容器，setGlow 落空，curGlow 恒为 0（光晕画不出来）。
-        val debug = Prefs.get(ctx, Prefs.DEBUG, false)
-        host.setGlow(if (debug) ThemeColors.DEBUG_GLOW else 0xFFFFD84D.toInt())
-
-        val inner = build(activity)
-        // 外层只负责拖动与光晕；点击/长按挂在球自身
-        host.isClickable = false
-        host.setOnTouchListener(DragListener(activity, inner))
-        host.addView(inner, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
-        val lp = FrameLayout.LayoutParams(size + pad * 2, size + pad * 2)
-        host.layoutParams = lp
-        // 球本身要完全透明以外的区域留给光晕：背景只画在球内，容器不裁剪
-        host.clipChildren = false
-        host.clipToPadding = false
-        return host
     }
 }
