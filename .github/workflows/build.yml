@@ -29,7 +29,6 @@ jobs:
         run: |
           DL="$PWD/.tools" KLIB="$PWD/.tools/kotlin/kotlinc/lib" sh tools/temp-capture-tests/run.sh
           sh tools/test-splash-targets.sh
-          sh tools/test-keywords.sh
       - name: Build and verify APK
         env:
           RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}

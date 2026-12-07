@@ -205,12 +205,7 @@ object ProviderHandlers {
             val body = if (rest.startsWith(":")) rest.substring(1) else rest
             if (body.startsWith("get:")) {
                 val k = body.substring(4)
-                // 关键词是字符串而不是布尔开关，得原样回显，否则看起来像「0」
-                if (k == KeywordRules.KEYWORDS) {
-                    c.addRow(arrayOf<Any>(k, KeywordRules.raw(app)))
-                    return c
-                }
-                // 同上：必须读文件，不能读进程内缓存
+                // 必须读文件，不能读进程内缓存
                 c.addRow(
                     arrayOf<Any>(
                         k,
@@ -221,13 +216,6 @@ object ProviderHandlers {
             }
             if (body.startsWith("set:")) {
                 val kv = body.substring(4)
-                // 关键词是字符串设置，不是布尔开关：单独一条语法 set:<key>:<文本>
-                if (kv.startsWith(KeywordRules.KEYWORDS + ":")) {
-                    val text = kv.substring(KeywordRules.KEYWORDS.length + 1)
-                    KeywordRules.save(app, text)
-                    c.addRow(arrayOf<Any>(KeywordRules.KEYWORDS, KeywordRules.summary(app)))
-                    return c
-                }
                 val sep = kv.lastIndexOf(':')
                 if (sep <= 0) {
                     c.addRow(arrayOf<Any>("error", "expect set:<key>:<0|1>"))

@@ -60,6 +60,11 @@ internal object UiInjector {
     fun attach(activity: Activity) {
         currentRef = WeakReference(activity)
         Log.i("xysidecar", "attach ENTER: " + activity.javaClass.simpleName)
+        // 悬浮球：每个 Activity 都挂一次，已有则只刷新样式
+        try {
+            FloatingEntry.attach(activity)
+        } catch (ignored: Throwable) {
+        }
         try {
             // 强制深色：渲染滤镜挂在 decor 上，必须在任何 UI 操作之前套好，
             // 否则会先闪一帧原色
@@ -174,150 +179,14 @@ internal object UiInjector {
     private fun sync(activity: Activity, decor: View) {
         try {
             if (decor !is ViewGroup) return
-            var anchor = ViewFinder.findAnchor(decor, arrayOf("帮助与客服", "帮助"))
-            if (anchor == null) anchor = ViewFinder.findAnchor(decor, arrayOf("设置"))
-            if (anchor == null) {
-                // 锚点不存在是**正常状态**：首页、搜索页、消息页都没有「设置」。
-                // 所以这里只记一笔日志（每进程一次），绝不弹 Toast ——
-                // 实测按「连续 3 秒找不到」判失败会在首页立刻误报一次。
-                val now = System.currentTimeMillis()
-                if (anchorMissSince == 0L) anchorMissSince = now
-                anchorMiss++
-                if (anchorMiss == 12 && now - anchorMissSince > 3000L && !missLogged) {
-                    missLogged = true
-                    Protocol.State.logLine("面板注入：当前页面没有入口锚点（首页/消息页正常现象）")
-                }
-                return
-            }
-            anchorMiss = 0
-            anchorMissSince = 0L
-
-            var item: View = anchor
-            var row: View? = null
-            for (d in 0 until 4) {
-                val parent = item.parent as? View ?: break
-                if (parent is ViewGroup && parent.childCount >= 3) {
-                    row = parent
-                    break
-                }
-                item = parent
-            }
-            val rowGroup = row as? ViewGroup ?: return
-            // 列表滚动会不停换图，父层滤镜会把它们变成负片，
-            // 这里周期性给图片的 drawable 补一次同款滤镜（双重反色 = 原色）
-            DarkForce.sync(decor)
-            val anchorItem: View = item
-
-            val textOnly = !ViewFinder.hasBigChild(rowGroup, dpf(activity, 45f))
-
-            val existing = rowMap[rowGroup]
-            val oldStyle = rowStyle[rowGroup]
-            // 自愈：宿主重建这一行时我们的列可能被摘掉或量成 0 宽，
-            // 残留在 rowMap 里的记录会让 sync 误以为「还在」，于是永远不再挂。
-            if (existing != null) {
-                val alive = existing.isAttachedToWindow && existing.parent === rowGroup &&
-                    existing.visibility == View.VISIBLE && existing.width > 0
-                if (!alive) {
-                    (existing.parent as? ViewGroup)?.removeView(existing)
-                    rowMap.remove(rowGroup)
-                    rowStyle.remove(rowGroup)
-                }
-            }
-            if (existing != null && existing.isAttachedToWindow &&
-                existing.parent === rowGroup && oldStyle != null && oldStyle == textOnly
-            ) {
-                return
-            }
-            if (existing != null) {
-                (existing.parent as? ViewGroup)?.removeView(existing)
-                rowMap.remove(rowGroup)
-                rowStyle.remove(rowGroup)
-            }
-
-            var protoCol = ViewFinder.findColumnWithText(rowGroup, "设置")
-            if (protoCol == null) protoCol = ViewFinder.findColumnWithText(rowGroup, "帮助与客服")
-            if (protoCol != null && (protoCol.width <= 0 || protoCol.height <= 0)) return
-
-            var protoIcon: View? = null
-            var protoLabel: View? = null
-            if (protoCol is ViewGroup && protoCol.childCount >= 2) {
-                protoIcon = protoCol.getChildAt(0)
-                protoLabel = protoCol.getChildAt(1)
-            }
-
-            val col = buildColumn(activity, textOnly, anchor, protoCol, protoIcon, protoLabel)
-
-            val cr = IntArray(2)
-            rowGroup.getLocationInWindow(cr)
-            var statusH = 0
-            try {
-                val id = activity.resources.getIdentifier("status_bar_height", "dimen", "android")
-                if (id > 0) statusH = activity.resources.getDimensionPixelSize(id)
-            } catch (ignored: Throwable) {
-            }
-            val deficit = maxOf(0, statusH - cr[1])
-
-            val lp: LinearLayout.LayoutParams
-            val plp = protoCol?.layoutParams as? LinearLayout.LayoutParams
-            if (protoCol != null && plp != null) {
-                val w = if (plp.width > 0) plp.width else protoCol.width
-                val h = if (plp.height > 0) {
-                    plp.height
-                } else if (protoCol.height > 0) {
-                    protoCol.height
-                } else {
-                    LinearLayout.LayoutParams.MATCH_PARENT
-                }
-                // 外侧边距属于父容器，点上去会穿到后面的兄弟视图
-                // → 改成我们自己的内边距，整块都可点，视觉间距不变
-                val side = maxOf(plp.leftMargin, plp.rightMargin)
-                lp = LinearLayout.LayoutParams(w + side * 2, h)
-                lp.gravity = if (plp.gravity == 0) Gravity.CENTER_VERTICAL else plp.gravity
-                lp.leftMargin = 0
-                lp.rightMargin = 0
-                lp.topMargin = plp.topMargin + deficit
-                lp.bottomMargin = plp.bottomMargin
-                col.setPadding(side, 0, side, 0)
-            } else {
-                lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                )
-                lp.gravity = Gravity.CENTER_VERTICAL
-                lp.topMargin = deficit
-            }
-
-            var idx = rowGroup.indexOfChild(anchorItem)
-            if (idx < 0) idx = 0
-            col.tag = TAG_COL
-            (col as? ViewGroup)?.let {
-                it.clipChildren = false
-                it.clipToPadding = false
-            }
-            rowGroup.clipChildren = false
-            rowGroup.clipToPadding = false
-            (rowGroup.parent as? ViewGroup)?.let {
-                it.clipChildren = false
-                it.clipToPadding = false
-            }
-            rowGroup.addView(col, idx, lp)
-            rowMap[rowGroup] = col
-            rowStyle[rowGroup] = textOnly
-            removeOtherEntries(decor, col)
-
-            col.post {
-                val p1 = IntArray(2)
-                col.getLocationInWindow(p1)
-                Log.i(
-                    "xysidecar",
-                    "entry style=" + (if (textOnly) "text" else "icon") +
-                        " size=${col.width}x${col.height} at=${p1[0]},${p1[1]}",
-                )
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "sync failed: $t")
+            // 原「标题栏入口」已由悬浮球取代：这里只负责清掉可能残留的旧入口。
+            removeOtherEntries(decor, null)
+            return
+        } catch (ignored: Throwable) {
         }
     }
+
+
 
     /** 光晕容器：光晕在图标外侧向外扩散，图标保持原尺寸、居中绘制在光晕之上 */
     private class GlowWrap(c: Context) : FrameLayout(c) {
@@ -426,6 +295,9 @@ internal object UiInjector {
     }
 
     /** 长按切调试模式：入口文案和配色一起换 */
+    @JvmStatic
+    fun toggleDebugPublic(v: View): Boolean = toggleDebug(v)
+
     private fun toggleDebug(v: View): Boolean {
         // 用 liveBool 读，而不是 Prefs.get（后者是进程内单例缓存，
         // 和 SP 文件可能不同步）
@@ -565,7 +437,7 @@ internal object UiInjector {
         }
     }
 
-    private fun removeOtherEntries(root: View, keep: View) {
+    private fun removeOtherEntries(root: View, keep: View?) {
         try {
             if (root !is ViewGroup) return
             for (i in root.childCount - 1 downTo 0) {

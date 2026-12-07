@@ -93,9 +93,9 @@ object ResponseFilter {
 
         try {
             if (api.contains("idlemessage.session.sync")) {
-                val rules = if (Prefs.get(ctx, Prefs.HIDE_NOTICE_SESSION, false))
-                    KeywordRules.parse(KeywordRules.raw(ctx)) else emptyList()
-                filterServiceSessions(json, rules)
+                // 关键词隐藏已移除（实测该功能在此宿主不生效），
+                // 这里只保留官方服务号过滤。
+                filterServiceSessions(json, emptyList())
             }
             if (api.contains("idlehome.home") || api.contains("home.nextfresh")) {
                 maybeDumpFeed(ctx, api, json)
@@ -254,16 +254,8 @@ object ResponseFilter {
         if (rules.isEmpty() && !filterService) return
         val keep = JSONArray()
         val removed = StringBuilder()
-        var ruleHit = 0
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val hitRule = KeywordRules.firstHit(item, rules)
-            if (hitRule != null) {
-                ruleHit++
-                removed.append(hitRule).append(':')
-                    .append(item.optJSONObject("session")?.optString("sessionId", "?")).append(' ')
-                continue
-            }
             if (filterService && isServiceSession(item)) {
                 val se = item.optJSONObject("session")
                 removed.append(if (se == null) "?" else se.optString("sessionType"))
@@ -276,7 +268,7 @@ object ResponseFilter {
         }
         if (keep.length() == arr.length()) return
         root.put("sessions", keep)
-        if (ruleHit > 0) HookState.hit("msgstore") else HookState.hit("message")
+        HookState.hit("message")
         Protocol.State.tapLog("filter:sessions ${arr.length()}->${keep.length()}")
         Protocol.State.logLine(
             "消息过滤 ${arr.length()}->${keep.length()} 删: " + removed.toString().trim(),

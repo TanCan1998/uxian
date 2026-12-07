@@ -18,8 +18,6 @@ object Prefs {
     @JvmField val TRAFFIC = "traffic_log"
     @JvmField val FILTER_SERVICE = "filter_service"
 
-    /** 按关键词过滤消息页会话，沿用旧版通知隐藏开关键 */
-    @JvmField val HIDE_NOTICE_SESSION = "hide_notice_session"
     @JvmField val STATIC_SPLASH = "static_splash"
 
     /** 保存商品原图（无水印）：水印在 Flutter 侧画，保存时改用详情响应里的 CDN 原图地址。 */
@@ -150,7 +148,7 @@ object Prefs {
     /** 无头读写用的全部开关键（顺序即展示顺序） */
     @JvmField
     val ALL = arrayOf(
-        SKIP_SPLASH, SKIP_SHAKE, FILTER_SERVICE, HIDE_NOTICE_SESSION, FILTER_SEARCH_AD, SAVE_WITHOUT_WATERMARK,
+        SKIP_SPLASH, SKIP_SHAKE, FILTER_SERVICE, FILTER_SEARCH_AD, SAVE_WITHOUT_WATERMARK,
         KINGKONG_HIDE,
         SKIP_UPGRADE, BLOCK_TRACK, BLOCK_UTDID, AUTO_START,
         DARK_FORCE, TRAFFIC, MODULE_LOG, DEBUG, PROCESS_SUPPRESS, HTTP_DEBUG,
@@ -170,7 +168,6 @@ object Prefs {
         SKIP_SPLASH -> true
         SKIP_SHAKE -> true
         FILTER_SERVICE -> true
-        HIDE_NOTICE_SESSION -> false
         FILTER_SEARCH_AD -> false   // 由用户确认开启，避免误删普通商品
         SAVE_WITHOUT_WATERMARK -> true     // 原图本身不含水印，默认开启无副作用
         KINGKONG_HIDE -> false

@@ -280,25 +280,38 @@ internal object SettingsPanel {
                 Protocol.State.capFilter,
             ),
         )
-        g1.addView(divider(ctx))
-        g1.addView(
-            rowSwitch(
-                ctx, "按关键词隐藏会话", "匹配会话名、昵称和摘要，重启闲鱼后生效",
-                Prefs.HIDE_NOTICE_SESSION, false, null, HookState.feature("msgstore").installed.isNotEmpty(), null,
-            ),
-        )
-        g1.addView(divider(ctx))
-        g1.addView(rowNav(ctx, "隐藏关键词", KeywordRules.summary(ctx), Runnable {
-            KeywordPanel.show(activity)
-        }))
         page.addView(g1)
 
         // ---- 外观与隐私 ----
         section(ctx, page, "外观与隐私")
         val g2 = card(ctx)
         g2.addView(rowSwitch(
-            ctx, "保存图片无水印", "商品图改用 CDN 原图保存，原图本身不含水印",
-            Prefs.SAVE_WITHOUT_WATERMARK, true, null, true, null,
+            ctx, "保存图片无水印", Prefs.SAVE_WITHOUT_WATERMARK, true, null, true, null,
+        ))
+        g2.addView(divider(ctx))
+        g2.addView(rowSlider(
+            ctx, "悬浮球大小", FloatingEntry.MIN_SIZE, FloatingEntry.MAX_SIZE,
+            FloatingEntry.sizePercent(activity),
+            { v ->
+                FloatingEntry.setSizePercent(activity, v)
+                FloatingEntry.refreshAll()
+            },
+            { v ->
+                FloatingEntry.setSizePercent(activity, v)
+                FloatingEntry.refreshAll()
+            },
+        ))
+        g2.addView(divider(ctx))
+        g2.addView(rowSlider(
+            ctx, "悬浮球不透明度", 20, 100, (FloatingEntry.alpha(activity) * 100).toInt(),
+            { v ->
+                FloatingEntry.setAlpha(activity, v)
+                FloatingEntry.refreshAll()
+            },
+            { v ->
+                FloatingEntry.setAlpha(activity, v)
+                FloatingEntry.refreshAll()
+            },
         ))
         g2.addView(divider(ctx))
         g2.addView(rowNav(ctx, "商品原图", photoSummary(activity), Runnable {
@@ -666,6 +679,70 @@ internal object SettingsPanel {
         onChange: Runnable?,
     ): View = rowSwitch(ctx, text, key, def, onChange, true, null)
 
+    /**
+     * 滑条行：标题 + 当前值 + SeekBar。
+     *
+     * 用于需要连续调节的项（悬浮球大小 / 不透明度）。读写在调用方完成，
+     * 这里只负责布局与拖动回显，避免给 Prefs 加一堆专用方法。
+     */
+    @JvmStatic
+    fun rowSlider(
+        ctx: Context,
+        title: String,
+        min: Int,
+        max: Int,
+        value: Int,
+        onChanged: (Int) -> Unit,
+        onFinish: (Int) -> Unit,
+    ): View {
+        val th = Theme.of(ctx)
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(UiKit.dp(ctx, 16f), UiKit.dp(ctx, 10f), UiKit.dp(ctx, 16f), UiKit.dp(ctx, 6f))
+
+        val head = LinearLayout(ctx)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val t = TextView(ctx)
+        t.text = title
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        t.setTextColor(th.text())
+        head.addView(t, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val shown = TextView(ctx)
+        shown.text = value.toString() + "%"
+        shown.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        shown.setTextColor(th.hint())
+        head.addView(shown)
+        box.addView(head)
+
+        val bar = android.widget.SeekBar(ctx, null, android.R.attr.progressBarStyleHorizontal)
+        bar.max = (max - min).coerceAtLeast(1)
+        bar.progress = (value - min).coerceIn(0, bar.max)
+        // 跟随主题：正常态黄色、调试态蓝色（thumb / 已选进度 / 轨道）
+        val accent = th.accent()
+        val track = th.hint() and 0x00FFFFFF or 0x33000000
+        tint(bar, accent, track)
+        bar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(b: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                val real = min + progress
+                shown.text = real.toString() + "%"
+                if (fromUser) onChanged(real)
+            }
+
+            override fun onStartTrackingTouch(b: android.widget.SeekBar?) {
+            }
+
+            override fun onStopTrackingTouch(b: android.widget.SeekBar?) {
+                onFinish(min + (b?.progress ?: 0))
+            }
+        })
+        box.addView(bar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        return box
+    }
+
     @JvmStatic
     fun rowSwitch(
         ctx: Context,
@@ -756,6 +833,23 @@ internal object SettingsPanel {
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                 intArrayOf(th.thumbOn(), th.thumbOff()),
             )
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    /**
+     * SeekBar 着色：thumb 与已选进度用强调色，未选轨道用淡色。
+     *
+     * 系统 SeekBar 自带的是主题 accent，和面板配色不一致；
+     * 这里显式设置 tint，正常态黄、调试态蓝，随开局主题一起变。
+     */
+    private fun tint(bar: android.widget.SeekBar, accent: Int, track: Int) {
+        try {
+            val thumb = ColorStateList(arrayOf(intArrayOf()), intArrayOf(accent))
+            bar.thumbTintList = thumb
+            bar.progressTintList = thumb
+            bar.progressBackgroundTintList =
+                ColorStateList(arrayOf(intArrayOf()), intArrayOf(track))
         } catch (ignored: Throwable) {
         }
     }

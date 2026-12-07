@@ -42,7 +42,6 @@ object HealthPanel {
         arrayOf("upgrade", "后台升级弹窗拦截", "后台检测到新版本时不弹升级窗"),
         arrayOf("searchad", "搜索结果去广告", "搜索结果中移除带广告标记的商品"),
         arrayOf("message", "消息页过滤服务号", "消息列表隐藏官方服务号会话"),
-        arrayOf("msgstore", "按关键词隐藏会话", "消息页按关键词隐藏会话"),
         arrayOf("kingkong", "金刚位排序", "调整首页金刚位顺序，可整块隐藏"),
         arrayOf("hometab", "首页 tab 排序", "调整首页顶部 tab 的顺序与显示"),
         arrayOf("track", "断埋点上报", "阻止行为埋点上报"),
@@ -337,7 +336,6 @@ object HealthPanel {
         "track" -> Prefs.BLOCK_TRACK
         "utdid" -> Prefs.BLOCK_UTDID
         "message" -> Prefs.FILTER_SERVICE
-        "msgstore" -> Prefs.HIDE_NOTICE_SESSION
         "searchad" -> Prefs.FILTER_SEARCH_AD
         // 素材下载没有单独开关，跟随开屏
         else -> null
