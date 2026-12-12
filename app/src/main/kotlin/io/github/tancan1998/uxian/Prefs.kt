@@ -73,6 +73,18 @@ object Prefs {
     @JvmField val DARK_FORCE = "dark_force"
     @JvmField val DEBUG = "debug_mode"
 
+    private const val ENTRY_STYLE = "entry_style"
+
+    internal enum class EntryStyle(val value: String, val label: String) {
+        FLOATING("floating", "悬浮球"),
+        FIXED("fixed", "固定入口"),
+    }
+
+    internal fun entryStyle(c: Context): EntryStyle =
+        if (getString(c, ENTRY_STYLE, null) == EntryStyle.FIXED.value) EntryStyle.FIXED else EntryStyle.FLOATING
+
+    internal fun setEntryStyle(c: Context, style: EntryStyle) = setString(c, ENTRY_STYLE, style.value)
+
     /**
      * 开屏摇一摇禁用。
      *

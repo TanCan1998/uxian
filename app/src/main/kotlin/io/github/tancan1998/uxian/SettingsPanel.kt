@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -289,7 +291,16 @@ internal object SettingsPanel {
             ctx, "保存图片无水印", Prefs.SAVE_WITHOUT_WATERMARK, true, null, true, null,
         ))
         g2.addView(divider(ctx))
-        g2.addView(rowSlider(
+        val ballSettings = UiKit.column(ctx)
+        ballSettings.visibility = if (Prefs.entryStyle(ctx) == Prefs.EntryStyle.FLOATING) View.VISIBLE else View.GONE
+        g2.addView(rowNav(ctx, "面板入口", Prefs.entryStyle(ctx).label, Runnable {
+            showEntryChoice(activity) { style ->
+                setRowValue(page, "面板入口", style.label)
+                ballSettings.visibility = if (style == Prefs.EntryStyle.FLOATING) View.VISIBLE else View.GONE
+            }
+        }))
+        ballSettings.addView(divider(ctx))
+        ballSettings.addView(rowSlider(
             ctx, "悬浮球大小", FloatingEntry.MIN_SIZE, FloatingEntry.MAX_SIZE,
             FloatingEntry.sizePercent(activity),
             { v ->
@@ -301,8 +312,8 @@ internal object SettingsPanel {
                 FloatingEntry.refreshAll()
             },
         ))
-        g2.addView(divider(ctx))
-        g2.addView(rowSlider(
+        ballSettings.addView(divider(ctx))
+        ballSettings.addView(rowSlider(
             ctx, "悬浮球不透明度", 20, 100, (FloatingEntry.alpha(activity) * 100).toInt(),
             { v ->
                 FloatingEntry.setAlpha(activity, v)
@@ -313,6 +324,7 @@ internal object SettingsPanel {
                 FloatingEntry.refreshAll()
             },
         ))
+        g2.addView(ballSettings)
         g2.addView(divider(ctx))
         g2.addView(rowNav(ctx, "商品原图", photoSummary(activity), Runnable {
             PhotoPanel.show(activity)
@@ -374,9 +386,7 @@ internal object SettingsPanel {
             tempLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             tempLabel.text = inlineLabel(ctx, "临时抓包", "关闭后删除临时数据")
             tempRow.addView(tempLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            val tempSwitch = Switch(ctx)
-            tempSwitch.isChecked = TempTraffic.session() != null
-            tintSwitch(tempSwitch)
+            val tempSwitch = panelSwitch(ctx, "临时抓包", TempTraffic.session() != null)
             tempSwitch.setOnCheckedChangeListener { button, checked ->
                 try {
                     val msg = if (checked) TempTraffic.start() else TempTraffic.stop()
@@ -804,11 +814,9 @@ internal object SettingsPanel {
             row.addView(tag)
         }
 
-        val sw = Switch(ctx)
-        sw.isChecked = available && Prefs.get(ctx, key, def)
+        val sw = panelSwitch(ctx, text, available && Prefs.get(ctx, key, def))
         sw.isEnabled = available
         sw.alpha = if (available) 1f else 0.35f
-        tintSwitch(sw)
         sw.setOnCheckedChangeListener { _: CompoundButton, checked: Boolean ->
             if (!available) return@setOnCheckedChangeListener
             Prefs.set(ctx, key, checked)
@@ -822,20 +830,44 @@ internal object SettingsPanel {
         return row
     }
 
-    private fun tintSwitch(sw: Switch) {
-        try {
-            val th = Theme.of(sw.context)
-            sw.trackTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(th.trackOn(), th.trackOff()),
+    private fun panelSwitch(ctx: Context, label: String, checked: Boolean): Switch {
+        val th = Theme.of(ctx)
+        val width = dpf(ctx, 40f)
+        val height = dpf(ctx, 22f)
+        val inset = dpf(ctx, 2f)
+        val thumb = dpf(ctx, 18f)
+        return Switch(ctx, null, 0).apply {
+            contentDescription = label
+            isClickable = true
+            isFocusable = true
+            showText = false
+            splitTrack = false
+            switchPadding = 0
+            switchMinWidth = width
+            background = null
+            setPadding(0, 0, 0, 0)
+            thumbTintList = null
+            trackTintList = null
+            trackDrawable = switchStates(
+                UiKit.roundRect(th.trackOn(), height / 2f).apply { setSize(width, height) },
+                UiKit.roundRect(th.trackOff(), height / 2f).apply { setSize(width, height) },
             )
-            sw.thumbTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(th.thumbOn(), th.thumbOff()),
+            thumbDrawable = switchStates(
+                InsetDrawable(UiKit.oval(th.thumbOn()).apply { setSize(thumb, thumb) }, inset),
+                InsetDrawable(UiKit.oval(th.thumbOff()).apply {
+                    setSize(thumb, thumb)
+                    setStroke(dpf(ctx, 1f), th.trackOff())
+                }, inset),
             )
-        } catch (ignored: Throwable) {
+            isChecked = checked
         }
     }
+
+    private fun switchStates(on: android.graphics.drawable.Drawable, off: android.graphics.drawable.Drawable) =
+        StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), on)
+            addState(intArrayOf(), off)
+        }
 
     /**
      * SeekBar 着色：thumb 与已选进度用强调色，未选轨道用淡色。
@@ -1912,6 +1944,43 @@ internal object SettingsPanel {
      *   - 每天一次：当天第一次启动跑，之后重启不重复
      * 选中项用主题强调色画实心圆点，未选中画空心环。
      */
+    private fun showEntryChoice(activity: Activity, onSelected: (Prefs.EntryStyle) -> Unit) {
+        val current = Prefs.entryStyle(activity)
+        val th = Theme.of(activity)
+        val root = UiKit.column(activity)
+        val pad = dpf(activity, 14f)
+        root.setPadding(pad, dpf(activity, 10f), pad, 0)
+        val card = UiKit.card(activity)
+        var dialog: Dialog? = null
+        for (style in arrayOf(Prefs.EntryStyle.FLOATING, Prefs.EntryStyle.FIXED)) {
+            if (card.childCount > 0) card.addView(divider(activity))
+            val row = UiKit.row(activity)
+            val label = UiKit.textView(activity, style.label, 15f)
+            if (style == Prefs.EntryStyle.FIXED) label.text = inlineLabel(activity, style.label, "「我的」页顶部")
+            row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val selected = style == current
+            val dotSize = dpf(activity, 18f)
+            val dot = View(activity)
+            dot.background = UiKit.oval(if (selected) th.accent() else Color.TRANSPARENT).apply {
+                if (!selected) setStroke(dpf(activity, 1.5f), th.off())
+            }
+            row.addView(dot, LinearLayout.LayoutParams(dotSize, dotSize))
+            row.isSelected = selected
+            row.isFocusable = true
+            row.setOnClickListener {
+                if (!selected) {
+                    Prefs.setEntryStyle(activity, style)
+                    UiInjector.refreshEntries(activity)
+                    onSelected(style)
+                }
+                dialog?.dismiss()
+            }
+            card.addView(row)
+        }
+        root.addView(card)
+        dialog = PanelDialog.show(activity, "面板入口", root)
+    }
+
     private fun showAutoTask(activity: Activity) {
         val ctx: Context = activity
         val th = Theme.of(ctx)

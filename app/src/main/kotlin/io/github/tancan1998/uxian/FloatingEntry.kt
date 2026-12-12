@@ -43,15 +43,19 @@ internal object FloatingEntry {
 
     fun refreshAll() {
         val activity = UiInjector.current() ?: return
-        attach(activity)
+        sync(activity, Prefs.entryStyle(activity) == Prefs.EntryStyle.FLOATING, refreshStyle = true)
     }
 
-    fun attach(activity: Activity) {
+    fun sync(activity: Activity, enabled: Boolean, refreshStyle: Boolean = false) {
         try {
             val decor = activity.window.decorView as? FrameLayout ?: return
             val existing = decor.findViewWithTag<View>(TAG_BALL)
+            if (!enabled) {
+                if (existing?.parent === decor) decor.removeView(existing)
+                return
+            }
             if (existing is TextView && existing.parent === decor) {
-                applyLook(existing, decor)
+                if (refreshStyle) applyLook(existing, decor)
                 return
             }
             // 热重载时，上一版的外层容器可能仍留在窗口里。

@@ -2,11 +2,8 @@ package io.github.tancan1998.uxian
 
 import android.app.Activity
 import android.content.Context
-import android.content.DialogInterface
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -16,177 +13,129 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewParent
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
-/**
- * 在闲鱼「我的」页标题栏插入口（紧挨「帮助与客服」），点开是仿设置页样式的面板。
- * 不新增 Activity、不改 manifest。
- */
+/** 按用户选择在闲鱼窗口挂载入口，固定入口跟随「我的」页标题栏。 */
 internal object UiInjector {
-
     private val TAG: String = MtopBridge.tag()
-    private const val TAG_ATTACHED = "xysidecar-entry"
-    private const val TAG_COL = "xysidecar-col"
-
-    /** 行 → 已插入的入口（每行一份，行被回收时自然失效） */
-    private val rowMap = WeakHashMap<ViewGroup, View>()
-
-    /** 行 → 该行入口的样式（true=纯文字），行高类别变化时重建 */
-    private val rowStyle = WeakHashMap<ViewGroup, Boolean>()
-
-    /** 入口文案的弱引用表，切调试态时统一刷新 */
+    private val observedWindows = WeakHashMap<Activity, Unit>()
+    private val fixedEntries = WeakHashMap<Activity, WeakReference<View>>()
     private val entryLabels = ArrayList<WeakReference<TextView>>()
     private val ICON_ENTRY = Any()
     private val GLOW_WRAP = Any()
 
-    // ---------------------------------------------------------------- 入口注入
-
     @Volatile
     private var currentRef: WeakReference<Activity>? = null
 
-    /** 当前前台 Activity（自动执行结束后按需弹结果用），弱引用避免持有页面。 */
     @JvmStatic
     fun current(): Activity? = currentRef?.get()
 
     @JvmStatic
     fun attach(activity: Activity) {
         currentRef = WeakReference(activity)
-        Log.i("xysidecar", "attach ENTER: " + activity.javaClass.simpleName)
-        // 悬浮球：每个 Activity 都挂一次，已有则只刷新样式
         try {
-            FloatingEntry.attach(activity)
-        } catch (ignored: Throwable) {
+            DarkForce.apply(activity)
+        } catch (failure: Throwable) {
+            Log.w(TAG, "dark mode attach failed", failure)
         }
-        try {
-            // 强制深色：渲染滤镜挂在 decor 上，必须在任何 UI 操作之前套好，
-            // 否则会先闪一帧原色
-            try {
-                DarkForce.apply(activity)
-            } catch (ignored: Throwable) {
-            }
-            val decor = activity.window.decorView
-            Log.i("xysidecar", "attach decor tag=" + decor.tag)
-            if (TAG_ATTACHED == decor.tag) {
-                // 已经挂过监听：页面切回来时补几次同步就能恢复入口，
-                // 不必等下次冷启动（用户反馈：切换页面后入口偶尔消失）。
-                for (delay in longArrayOf(80L, 400L, 1200L)) {
-                    decor.postDelayed(Runnable {
-                        try {
-                            sync(activity, decor)
-                        } catch (ignored: Throwable) {
-                        }
-                    }, delay)
-                }
-                return
-            }
-            decor.tag = TAG_ATTACHED
-            Log.i("xysidecar", "attach: " + activity.javaClass.simpleName)
+        val decor = activity.window.decorView
+        sync(activity, decor)
+        if (observedWindows.put(activity, Unit) != null) return
 
-            // 布局稳定后强制重建两次，规避首帧尺寸不准
-            for (delay in longArrayOf(600L, 1500L)) {
-                decor.postDelayed(Runnable {
-                    try {
-                        clearRows()
-                        sync(activity, decor)
-                    } catch (ignored: Throwable) {
-                    }
-                }, delay)
+        val update = object : Runnable {
+            override fun run() {
+                if (!decor.isAttachedToWindow || activity.isDestroyed) return
+                sync(activity, decor)
+                DarkForce.sync(decor)
+                decor.postDelayed(this, 1200L)
             }
-
-            // 定时兜底：onResume 时机不可靠时也能把入口挂上
-            decor.postDelayed(object : Runnable {
-                var n = 0
-                override fun run() {
-                    try {
-                        sync(activity, decor)
-                    } catch (ignored: Throwable) {
-                    }
-                    try {
-                        // 窗口级同步：让无头改 dark_force 免重启实时生效
-                        DarkForce.sync(decor)
-                    } catch (ignored: Throwable) {
-                    }
-                    if (++n < 100000) decor.postDelayed(this, 1200L)
-                }
-            }, 300)
-
-            val last = longArrayOf(0)
-            decor.viewTreeObserver.addOnGlobalLayoutListener(
-                object : ViewTreeObserver.OnGlobalLayoutListener {
-                    override fun onGlobalLayout() {
-                        val now = System.currentTimeMillis()
-                        if (now - last[0] < 300) return
-                        last[0] = now
-                        sync(activity, decor)
-                    }
-                },
-            )
-        } catch (t: Throwable) {
-            // 注入失败绝不能把宿主界面带崩：这里吞掉异常，最多弹一次提示
-            Log.e(TAG, "attach failed: $t")
-            notifyAttachFail(activity, "注入异常 " + t.javaClass.simpleName)
         }
+        val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { sync(activity, decor) }
+        fun start() {
+            decor.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+            decor.post(update)
+        }
+        decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = start()
+
+            override fun onViewDetachedFromWindow(view: View) {
+                decor.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+                decor.removeCallbacks(update)
+            }
+        })
+        if (decor.isAttachedToWindow) start()
     }
 
-    /**
-     * 注入失败提示的节流状态。
-     *
-     * 为什么需要：入口挂不上时用户只看到「面板不见了」，会以为模块没生效，
-     * 而真正的原因（版本不兼容、锚点改名）只在日志里。Toast 一次就够 ——
-     * 每次 onResume 都弹会把界面烦死，所以**一个进程只提示一次**。
-     */
-    @Volatile
-    private var attachFailNotified = false
-
-    /** 找不到锚点的连续次数（只用来说明日志，不据此判定失败） */
-    private var anchorMiss = 0
-    private var anchorMissSince = 0L
-
-    /** 「没有锚点」的日志每进程只写一次，别把运行日志刷满 */
-    private var missLogged = false
-
-    private fun notifyAttachFail(activity: Activity, why: String) {
-        if (attachFailNotified) return
-        attachFailNotified = true
-        try {
-            Protocol.State.logLine("面板注入失败：" + why)
-        } catch (ignored: Throwable) {
-        }
-        try {
-            // 模块跑在宿主主线程，这里必须回主线程弹（不然 Looper 不对直接抛）
-            activity.runOnUiThread {
-                try {
-                    Toast.makeText(
-                        activity,
-                        "U闲：面板入口注入失败（" + why + "），可能是闲鱼版本不兼容",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                } catch (ignored: Throwable) {
-                }
-            }
-        } catch (ignored: Throwable) {
+    fun refreshEntries(activity: Activity) {
+        sync(activity, activity.window.decorView)
+        for (other in ArrayList(observedWindows.keys)) {
+            if (other !== activity && !other.isDestroyed) sync(other, other.window.decorView)
         }
     }
 
     private fun sync(activity: Activity, decor: View) {
+        if (activity.isDestroyed || decor !is ViewGroup) return
         try {
-            if (decor !is ViewGroup) return
-            // 原「标题栏入口」已由悬浮球取代：这里只负责清掉可能残留的旧入口。
-            removeOtherEntries(decor, null)
-            return
-        } catch (ignored: Throwable) {
+            val floating = Prefs.entryStyle(activity) == Prefs.EntryStyle.FLOATING
+            FloatingEntry.sync(activity, floating)
+            if (floating) removeFixed(activity) else syncFixed(activity, decor)
+        } catch (failure: Throwable) {
+            Log.w(TAG, "entry sync failed", failure)
         }
     }
 
+    private fun syncFixed(activity: Activity, decor: ViewGroup) {
+        val resources = activity.resources
+        val pkg = activity.packageName
+        val settingsId = resources.getIdentifier("personal_user_info_setting_layout", "id", pkg)
+        val setting = decor.findViewById<View>(settingsId)
+            ?: ViewFinder.findAnchor(decor, arrayOf("设置"))
+        val row = setting?.let { findProfileHeader(it) }
+        val existing = fixedEntries[activity]?.get()
+        if (row != null && existing != null && existing.parent === row) return
+        removeFixed(activity)
+        if (row == null || !row.isShown || row.width == 0) return
 
+        val proto = ViewFinder.findColumnWithText(row, "设置") as? ViewGroup ?: return
+        if (proto.width == 0 || proto.height == 0) return
+        val label = ViewFinder.findExactText(proto, "设置") as? TextView ?: return
+        val icon = if (proto.childCount >= 2) proto.getChildAt(0) else null
+        val entry = buildColumn(activity, label, icon)
+        val size = (proto.layoutParams as? LinearLayout.LayoutParams)?.let {
+            LinearLayout.LayoutParams(maxOf(proto.width, dpf(activity, 44f)), proto.height).apply {
+                gravity = if (it.gravity < 0) Gravity.CENTER_VERTICAL else it.gravity
+                topMargin = it.topMargin
+                bottomMargin = it.bottomMargin
+            }
+        } ?: LinearLayout.LayoutParams(dpf(activity, 44f), proto.height)
+        row.addView(entry, row.indexOfChild(proto), size)
+        fixedEntries[activity] = WeakReference(entry)
+    }
+
+    private fun findProfileHeader(setting: View): ViewGroup? {
+        var candidate = setting.parent as? ViewGroup
+        repeat(4) {
+            val row = candidate ?: return null
+            val hasSettings = ViewFinder.findColumnWithText(row, "设置") != null
+            val hasService = ViewFinder.findColumnWithText(row, "官方客服") != null ||
+                ViewFinder.findColumnWithText(row, "帮助与客服") != null ||
+                ViewFinder.findColumnWithText(row, "帮助") != null
+            if (hasSettings && hasService) return row
+            candidate = row.parent as? ViewGroup
+        }
+        return null
+    }
+
+    private fun removeFixed(activity: Activity) {
+        val entry = fixedEntries.remove(activity)?.get() ?: return
+        (entry.parent as? ViewGroup)?.removeView(entry)
+    }
 
     /** 光晕容器：光晕在图标外侧向外扩散，图标保持原尺寸、居中绘制在光晕之上 */
     private class GlowWrap(c: Context) : FrameLayout(c) {
@@ -321,53 +270,16 @@ internal object UiInjector {
         return true
     }
 
-    private fun buildEntry(activity: Activity): View {
-        val ctx: Context = activity
-        val box = LinearLayout(ctx)
-        box.orientation = LinearLayout.VERTICAL
-        box.gravity = Gravity.CENTER_HORIZONTAL
-        box.isClickable = true
-        box.isFocusable = true
-        box.setOnClickListener { SettingsPanel.show(activity) }
-        box.isLongClickable = true
-        box.setOnLongClickListener { v -> toggleDebug(v) }
-
-        val icon = TextView(ctx)
-        icon.text = "U"
-        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-        icon.setTypeface(icon.typeface, Typeface.BOLD)
-        icon.gravity = Gravity.CENTER
-        val isz = dpf(ctx, 24.7f)
-        icon.tag = ICON_ENTRY
-        applyEntryIcon(icon)
-        val glow = wrapGlow(ctx, icon, Prefs.get(ctx, Prefs.DEBUG, false), isz)
-        glow.tag = GLOW_WRAP
-        box.addView(glow, LinearLayout.LayoutParams(isz, isz))
-
-        val label = TextView(ctx)
-        label.text = entryText(ctx)
-        registerLabel(label)
-        label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 35f)
-        // 入口文案画在强调色底上，跟随主题（调试蓝底白字 / 黄底黑字）
-        label.setTextColor(Theme.of(ctx).onAccent())
-        label.gravity = Gravity.CENTER
-        val llp = LinearLayout.LayoutParams(dpf(ctx, 24.7f), dpf(ctx, 15.7f))
-        llp.topMargin = dpf(ctx, 4.7f)
-        box.addView(label, llp)
-        return box
-    }
-
     private fun buildColumn(
         activity: Activity,
-        textOnly: Boolean,
-        anchorView: View,
-        protoCol: View?,
+        protoLabel: TextView,
         protoIcon: View?,
-        protoLabel: View?,
     ): View {
         val ctx: Context = activity
         val box = LinearLayout(ctx)
-        box.orientation = if (textOnly) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        box.orientation = LinearLayout.VERTICAL
+        box.clipChildren = false
+        box.clipToPadding = false
         box.gravity = Gravity.CENTER
         box.isClickable = true
         box.isFocusable = true
@@ -375,29 +287,19 @@ internal object UiInjector {
         box.isLongClickable = true
         box.setOnLongClickListener { v -> toggleDebug(v) }
 
-        var textSize = 35f
-        var textColor = Color.parseColor("#1A1A1A")
-        var tf: Typeface = Typeface.DEFAULT
-        if (anchorView is TextView) {
-            textSize = anchorView.textSize
-            textColor = anchorView.currentTextColor
-            anchorView.typeface?.let { tf = it }
-        }
-
-        if (!textOnly) {
-            val icon = TextView(ctx)
-            icon.text = "U"
-            icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            icon.setTypeface(icon.typeface, Typeface.BOLD)
-            icon.gravity = Gravity.CENTER
-            val iconW = ViewFinder.lpWidth(protoIcon, dpf(ctx, 24.7f))
-            val iconH = ViewFinder.lpHeight(protoIcon, dpf(ctx, 24.7f))
-            icon.tag = ICON_ENTRY
-            applyEntryIcon(icon)
-            val glow = wrapGlow(ctx, icon, Prefs.get(ctx, Prefs.DEBUG, false), minOf(iconW, iconH))
-            glow.tag = GLOW_WRAP
-            box.addView(glow, LinearLayout.LayoutParams(iconW, iconH))
-        }
+        val textSize = protoLabel.textSize
+        val icon = TextView(ctx)
+        icon.text = "U"
+        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        icon.setTypeface(icon.typeface, Typeface.BOLD)
+        icon.gravity = Gravity.CENTER
+        val iconW = ViewFinder.lpWidth(protoIcon, dpf(ctx, 24.7f))
+        val iconH = ViewFinder.lpHeight(protoIcon, dpf(ctx, 24.7f))
+        icon.tag = ICON_ENTRY
+        applyEntryIcon(icon)
+        val glow = wrapGlow(ctx, icon, Prefs.get(ctx, Prefs.DEBUG, false), minOf(iconW, iconH))
+        glow.tag = GLOW_WRAP
+        box.addView(glow, LinearLayout.LayoutParams(iconW, iconH))
 
         val label = TextView(ctx)
         label.text = entryText(ctx)
@@ -410,48 +312,16 @@ internal object UiInjector {
             1,
             TypedValue.COMPLEX_UNIT_SP,
         )
-        label.setTextColor(textColor)
-        label.typeface = tf
+        label.setTextColor(protoLabel.currentTextColor)
+        label.typeface = protoLabel.typeface
         label.gravity = Gravity.CENTER
-        if (textOnly) {
-            box.addView(label)
-        } else {
-            val llp = LinearLayout.LayoutParams(
-                ViewFinder.lpWidth(protoLabel, dpf(ctx, 24.7f)),
-                ViewFinder.lpHeight(protoLabel, dpf(ctx, 15.7f)),
-            )
-            llp.topMargin = ViewFinder.lpTopMargin(protoLabel, dpf(ctx, 4.7f))
-            box.addView(label, llp)
-        }
+        val labelLayout = LinearLayout.LayoutParams(
+            ViewFinder.lpWidth(protoLabel, dpf(ctx, 24.7f)),
+            ViewFinder.lpHeight(protoLabel, dpf(ctx, 15.7f)),
+        )
+        labelLayout.topMargin = ViewFinder.lpTopMargin(protoLabel, dpf(ctx, 4.7f))
+        box.addView(label, labelLayout)
         return box
-    }
-
-    private fun clearRows() {
-        try {
-            for (v in ArrayList(rowMap.values)) {
-                (v.parent as? ViewGroup)?.removeView(v)
-            }
-            rowMap.clear()
-            rowStyle.clear()
-        } catch (ignored: Throwable) {
-        }
-    }
-
-    private fun removeOtherEntries(root: View, keep: View?) {
-        try {
-            if (root !is ViewGroup) return
-            for (i in root.childCount - 1 downTo 0) {
-                val c = root.getChildAt(i)
-                if (c === keep) continue
-                if (TAG_COL == c.tag) {
-                    root.removeViewAt(i)
-                    rowMap.values.remove(c)
-                    continue
-                }
-                removeOtherEntries(c, keep)
-            }
-        } catch (ignored: Throwable) {
-        }
     }
 
     @JvmStatic
@@ -461,7 +331,8 @@ internal object UiInjector {
     @JvmStatic
     fun resetEntry(activity: Activity) {
         try {
-            clearRows()
+            removeFixed(activity)
+            refreshEntries(activity)
             Toast.makeText(
                 activity, "已重置，正在重新绘制入口", Toast.LENGTH_SHORT,
             ).show()
