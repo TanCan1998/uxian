@@ -253,14 +253,7 @@ object AutoTask {
         }
     }
 
-    /**
-     * 一轮的结论。
-     *
-     * 按**链**计数而不是按步骤：一条链里「没有可领的任务」也算成功步骤，
-     * 按步数统计会得到「30 成 0 败」这种看着很漂亮、其实什么都没做的结论。
-     * 三档与 [Chains.Result] 的语义对应 —— 成（真做了事）/ 跳（没有可做的）/
-     * 败（有失败步骤）。
-     */
+    /** 按任务统计步骤状态，具体完成量由各任务自己的结果显示。 */
     @JvmStatic
     fun tally(label: String, res: List<Chains.Result>): String {
         var ok = 0
@@ -269,9 +262,7 @@ object AutoTask {
         var mixed = 0
         for (r in res) {
             if (!r.healthy()) bad++
-            else if (r.skipped && r.state.isNotEmpty() &&
-                (r.state.contains("领") || r.state.contains("完成") || r.state.contains("上报")) &&
-                !r.state.contains("未成") && !r.state.contains("无可领")) mixed++
+            else if (r.skipped && r.steps.any { it.ok && !it.skipped }) mixed++
             else if (r.skipped) skip++
             else ok++
         }
@@ -281,10 +272,10 @@ object AutoTask {
             return label + " 无事可做（" + skip + " 条链）"
         }
         val sb = StringBuilder(label)
-        sb.append(' ').append(ok).append("成")
-        if (mixed > 0) sb.append('/').append(mixed).append("部分完成")
-        if (skip > 0) sb.append('/').append(skip).append("跳")
-        if (bad > 0) sb.append('/').append(bad).append("败")
+        sb.append(' ').append(ok).append(" 项完成")
+        if (mixed > 0) sb.append(" · ").append(mixed).append(" 项有成功及跳过步骤")
+        if (skip > 0) sb.append(" · ").append(skip).append(" 项跳过")
+        if (bad > 0) sb.append(" · ").append(bad).append(" 项有失败")
         return sb.toString()
     }
 

@@ -164,6 +164,27 @@ object TaskGuard {
         return false
     }
 
+    internal fun signPagePrerequisite(
+        title: String,
+        action: String,
+        type: String,
+        partner: String,
+        partnerPackage: String,
+        widgetPresent: Boolean,
+    ): String? = when {
+        isCoinWidgetTask(action) -> if (widgetPresent) "组件已添加，等待闲鱼确认可领取" else "请先在桌面添加闲鱼币组件，完成后可自动领奖"
+        type == "EXCUTE" && title.contains("兑换") -> "请在活动页确认兑换，完成后可自动领奖"
+        isDeal(title) -> "需要完成实际交易或履约，完成后可自动领奖"
+        type == "SYSTEM_SWITCH" || partner.isNotBlank() || partnerPackage.isNotBlank() ||
+            (!action.startsWith("fleamarket://", ignoreCase = true) && isExternal(action)) ->
+            "请在对应应用完成，奖励同步后可自动领取"
+        type == "EXCUTE" -> "请在签到页按提示完成，奖励同步后可自动领取"
+        else -> null
+    }
+
+    internal fun isCoinWidgetTask(action: String): Boolean =
+        action.substringBefore('?').substringBefore('#').trimEnd('/').endsWith("/widget-guide-pop/pages/home-xycoin")
+
     /**
      * 综合判定一个任务能不能试。
      *

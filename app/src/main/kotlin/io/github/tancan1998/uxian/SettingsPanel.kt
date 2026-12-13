@@ -195,11 +195,11 @@ internal object SettingsPanel {
         g0.addView(divider(ctx))
         g0.addView(
             rowAction(
-                ctx, "立即执行", null, "执行",
+                ctx, "任务中心", null, "全部执行",
                 Runnable { FeaturePanel.show(activity) },
             ) { btn -> runAll(activity, btn) },
         )
-        // 这一行点进去是逐项执行页，加「>」提示可点（和自动执行行一致）
+        // 点任务中心进入分组，按钮执行所有已开启任务。
         try {
             val execRow = g0.getChildAt(g0.childCount - 1) as LinearLayout
             val arrow = TextView(ctx)
@@ -446,7 +446,8 @@ internal object SettingsPanel {
         }
 
         val foot = TextView(ctx)
-        foot.text = "U 闲 v0.2-hot"
+        val versionName = BuildTag.versionName(ctx)
+        foot.text = if (versionName.isEmpty()) "U 闲 · 版本未知" else "U 闲 v$versionName"
         foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         foot.setTextColor(th.sub())
         foot.gravity = Gravity.CENTER
@@ -1580,7 +1581,9 @@ internal object SettingsPanel {
      * 用户没法判断是「今天没得领」还是「接口挂了」。
      */
     private fun runAll(activity: Activity, btn: TextView) {
-        RunProgressPanel.launch(activity, activity.applicationContext ?: activity, "all", "正在执行全部功能", btn)
+        RunProgressPanel.launch(activity, activity.applicationContext ?: activity, "all", "全部执行", btn) {
+            UiKit.resetRunButton(btn, "全部执行")
+        }
     }
 
     /**
@@ -1887,7 +1890,7 @@ internal object SettingsPanel {
         root.addView(
             UiKit.hintView(
                 ctx,
-                "这些数字是跑任务时顺手记下来的，点「立即执行」或打开对应页面后自动更新。" +
+                "执行任务或打开对应页面后，数据会自动更新。" +
                     UserData.updated(activity) + "。",
                 12f,
             ),
@@ -1994,7 +1997,7 @@ internal object SettingsPanel {
             root.addView(
                 UiKit.hintView(
                     ctx,
-                    "自动执行总开关和频率只决定什么时候跑；执行哪些功能由「立即执行」的逐项开关决定；" +
+                    "自动执行总开关和频率决定什么时候跑。「任务中心」的开关决定运行哪些任务。" +
                         "限流或遇到人机验证时会整轮顺延。",
                     12f,
                 ),

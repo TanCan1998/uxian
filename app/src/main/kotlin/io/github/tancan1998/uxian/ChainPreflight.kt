@@ -27,11 +27,10 @@ object ChainPreflight {
         fun addScopes(name: String, ids: Array<String>, vararg scopes: BusinessParams.Scope) {
             if (ids.any { ChainPlan.isEnabled(ctx, it) }) out.add(checkScopes(ctx, name, ids, scopes))
         }
-        addScopes("任务领奖", arrayOf("tasks"), BusinessParams.TASK_BENEFIT)
-        addScopes("任务触发", arrayOf("countdown"), BusinessParams.TASK_TRIGGER, BusinessParams.TASK_BENEFIT)
+        addScopes("领取待领奖励", arrayOf("tasks"), BusinessParams.TASK_BENEFIT)
+        addScopes("做任务并领奖", arrayOf("countdown"), BusinessParams.TASK_TRIGGER, BusinessParams.TASK_BENEFIT)
         addScopes("现金任务", arrayOf("cash", "cashstay"), BusinessParams.CASH_MAIN)
         addScopes("拆现金红包", arrayOf("cash"), BusinessParams.CASH_OPEN)
-        addScopes("多日挑战", arrayOf("challenge"), BusinessParams.CHALLENGE_AWARD)
         addScopes("道具使用", arrayOf("props"), BusinessParams.PROP_USE)
         if (ChainPlan.isEnabled(ctx, "treasure")) out.add(checkTreasure(ctx))
         return out

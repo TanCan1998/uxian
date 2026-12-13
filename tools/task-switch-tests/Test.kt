@@ -66,5 +66,36 @@ fun main() {
         check(run.snapshot().size == expected.size + 1) // one skip per chain + summary, no RPC steps
     }
     check(Chains.manual(ctx, "not-a-chain").single().steps.single().ok.not())
-    println("Task switch tests passed: ${all.size} chains, ${recurring.size} recurring")
+    for (group in ChainPlan.groups) {
+        val members = all.filter { it.id in group.members }
+        check(members.isNotEmpty() && !group.isEnabled(ctx))
+        checkSkipped(Chains.manual(ctx, group.id), members)
+        Prefs.set(ctx, members.first().enabledKey, true)
+        check(group.isEnabled(ctx))
+        Prefs.set(ctx, members.first().enabledKey, false)
+    }
+    check(ChainPlan.groups.flatMap { it.members.toList() }.sorted() == all.map { it.id }.sorted())
+    val mixed = Chains.Result("圈数挑战池").apply {
+        skip("第 10 圈", "已领")
+        ok("第 19 圈", "已领取")
+        fail("第 20 圈", "查询失败")
+        state = "本轮领取 1 档"
+    }
+    val history = checkNotNull(ChainHistory.parse(ChainHistory.encode(0L, "cycle", mixed).toString()))
+    check(history.stateText() == "本轮领取 1 档" && history.okCount == 1)
+    check(history.failCount == 1 && history.skipCount == 1)
+    check(history.failures.single().startsWith("第 20 圈") && history.skips.single().startsWith("第 10 圈"))
+    val legacy = checkNotNull(ChainHistory.parse("""{"c":"多日挑战","skip":true,"note":"查询进度：当前没有开放的多日挑战","st":"暂无挑战"}"""))
+    check(legacy.chain == "多日挑战领奖" && legacy.stateText() == "暂无挑战" && legacy.skipCount == -1)
+    check(legacy.note.isNotEmpty())
+
+    val widget = "https://h5.m.goofish.com/wow/moyu/moyu-project/widget-guide-pop/pages/home-xycoin?source=sign"
+    check(TaskGuard.signPagePrerequisite("添加闲鱼币到桌面", widget, "EXCUTE", "", "", false)?.contains("请先") == true)
+    check(TaskGuard.signPagePrerequisite("添加闲鱼币到桌面", widget, "EXCUTE", "", "", true)?.contains("等待闲鱼确认") == true)
+    check(TaskGuard.signPagePrerequisite("兑换0.5元无门槛红包", "alipays://example", "EXCUTE", "", "", false)?.contains("确认兑换") == true)
+    check(TaskGuard.signPagePrerequisite("去蚂蚁庄园逛一逛", "https://render.alipay.com/", "SYSTEM_SWITCH", "", "", false)?.contains("对应应用") == true)
+    check(TaskGuard.signPagePrerequisite("去淘宝签到领红包", "https://market.m.taobao.com/", "VISIT", "taobaoqd", "", false)?.contains("对应应用") == true)
+    check(TaskGuard.signPagePrerequisite("搜一搜推荐商品", "https://ku.m.taobao.com/xianyu/search.html", "VISIT", "", "", false) == null)
+    check(TaskGuard.signPagePrerequisite("观看视频领取奖励", "fleamarket://showAds", "VISIT", "", "", false) == null)
+    println("Task switch and history tests passed: ${all.size} chains, ${recurring.size} recurring, ${ChainPlan.groups.size} groups")
 }

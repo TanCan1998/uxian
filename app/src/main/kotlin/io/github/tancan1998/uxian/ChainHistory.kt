@@ -1,6 +1,7 @@
 package io.github.tancan1998.uxian
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -43,13 +44,11 @@ object ChainHistory {
         @JvmField val okCount: Int,
         @JvmField val failCount: Int,
         @JvmField val skipped: Boolean,
-        /** 第一条失败/跳过步骤的说明，用于「为什么没成」 */
         @JvmField val note: String,
-        /**
-         * 一句话结果（「已签」「已领 2 个」「无骰子」）。
-         * 老记录里没有这个字段，解析时为空，[stateText] 会退回旧文案。
-         */
         @JvmField val state: String,
+        @JvmField val skipCount: Int,
+        @JvmField val failures: List<String>,
+        @JvmField val skips: List<String>,
     ) {
         fun day(): String {
             val f = SimpleDateFormat("MM-dd", Locale.CHINA)
@@ -61,64 +60,75 @@ object ChainHistory {
             return f.format(Date(time))
         }
 
-        /**
-         * 列表行右侧的状态词。
-         *
-         * 优先用链自己给的结果（「已签」「已领 2 个」「无骰子」），
-         * 只有在拿不到时才退回「完成 / 跳过」——
-         * 「跳过」只说明没做事，用户看不出到底是今天已经做过了，还是根本没得做。
-         */
         fun stateText(): String = when {
-            failCount > 0 -> "失败 $failCount 步"
             state.isNotEmpty() -> state
-            skipped -> "未做"
-            else -> "完成"
+            failCount > 0 -> "本轮有失败"
+            skipped -> "本轮有步骤跳过"
+            else -> "执行完成"
+        }
+
+        fun counts(): String {
+            val text = StringBuilder("步骤成功 $okCount")
+            if (failCount > 0) text.append(" · 失败 $failCount")
+            if (skipCount > 0) text.append(" · 跳过 $skipCount")
+            if (skipCount < 0 && skipped) text.append(" · 有跳过")
+            return text.toString()
         }
     }
 
     private fun file(c: Context): File = File(c.filesDir, FILE)
 
-    /** 记一条。任何时候调用都不会抛异常（失败就静默丢弃，不能影响业务链本身）。 */
     @JvmStatic
-    fun record(c: Context?, r: Chains.Result?) {
+    fun record(c: Context?, id: String, r: Chains.Result?) {
         if (c == null || r == null) return
-        for (s in r.steps) RunProgress.result(r.title, s.name, s.detail, s.ok, s.skipped)
+        val title = ChainPlan.titleOf(id)
         try {
-            var ok = 0
-            var bad = 0
-            var note = ""
-            for (s in r.steps) {
-                if (s.skipped) {
-                    if (note.isEmpty()) note = s.name + "：" + s.detail
-                } else if (s.ok) {
-                    ok++
-                } else {
-                    bad++
-                }
-                if (note.length == 0 && !s.ok) {
-                    note = s.name + "：" + s.detail
-                }
-            }
-            if (note.length == 0 && r.skipped) {
-                for (s in r.steps) {
-                    if (s.detail.length > 0) {
-                        note = s.name + "：" + s.detail
-                        break
-                    }
-                }
-            }
-            val o = JSONObject()
-            o.put("t", System.currentTimeMillis())
-            o.put("c", r.title)
-            o.put("ok", ok)
-            o.put("bad", bad)
-            o.put("skip", r.skipped)
-            o.put("note", clip(note, 120))
-            o.put("st", r.state)
+            val o = encode(System.currentTimeMillis(), id, r)
+            val result = decode(o)
+            RunProgress.line("$title：${result.stateText()}（${result.counts()}）", result.failCount > 0)
+            for (s in r.steps) RunProgress.result(title, s.name, s.detail, s.ok, s.skipped)
             append(c, o.toString())
         } catch (ignored: Throwable) {
         }
     }
+
+    internal fun encode(time: Long, id: String, r: Chains.Result): JSONObject {
+        var ok = 0
+        var bad = 0
+        var skipped = 0
+        val failures = LinkedHashSet<String>()
+        val skips = LinkedHashSet<String>()
+        for (s in r.steps) {
+            when {
+                s.skipped -> {
+                    skipped++
+                    if (skips.size < MAX_REASONS) skips.add(clip(s.name + "：" + s.detail, 120))
+                }
+                !s.ok -> {
+                    bad++
+                    if (failures.size < MAX_REASONS) failures.add(clip(s.name + "：" + s.detail, 120))
+                }
+                else -> ok++
+            }
+        }
+        val failureList = JSONArray()
+        for (reason in failures) failureList.put(reason)
+        val skipList = JSONArray()
+        for (reason in skips) skipList.put(reason)
+        return JSONObject()
+            .put("t", time)
+            .put("id", id)
+            .put("c", r.title)
+            .put("ok", ok)
+            .put("bad", bad)
+            .put("skip", r.skipped || skipped > 0)
+            .put("skipCount", skipped)
+            .put("failures", failureList)
+            .put("skips", skipList)
+            .put("st", r.state)
+    }
+
+    private const val MAX_REASONS = 4
 
     private fun clip(s: String, max: Int): String =
         if (s.length <= max) s else s.substring(0, max) + "…"
@@ -198,19 +208,32 @@ object ChainHistory {
         return out
     }
 
-    private fun parse(line: String): Entry? = try {
-        val o = JSONObject(line)
-        Entry(
-            o.optLong("t", 0L),
-            o.optString("c", "?"),
-            o.optInt("ok", 0),
-            o.optInt("bad", 0),
-            o.optBoolean("skip", false),
-            o.optString("note", ""),
-            o.optString("st", ""),
-        )
+    internal fun parse(line: String): Entry? = try {
+        decode(JSONObject(line))
     } catch (t: Throwable) {
         null
+    }
+
+    private fun decode(o: JSONObject): Entry = Entry(
+        o.optLong("t", 0L),
+        ChainPlan.recordedTitle(o.optString("id", o.optString("c", "?"))),
+        o.optInt("ok", 0),
+        o.optInt("bad", 0),
+        o.optBoolean("skip", false),
+        o.optString("note", ""),
+        o.optString("st", ""),
+        o.optInt("skipCount", -1),
+        reasons(o.optJSONArray("failures")),
+        reasons(o.optJSONArray("skips")),
+    )
+
+    private fun reasons(array: JSONArray?): List<String> {
+        val out = ArrayList<String>()
+        if (array != null) for (i in 0 until minOf(array.length(), MAX_REASONS)) {
+            val text = array.optString(i)
+            if (text.isNotEmpty()) out.add(text)
+        }
+        return out
     }
 
     /**

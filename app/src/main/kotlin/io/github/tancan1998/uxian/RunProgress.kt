@@ -50,7 +50,7 @@ object RunProgress {
     fun finish(session: Session) {
         try {
             session.append(
-                "执行结束：成功 " + session.okCount + " · 跳过 " + session.skipCount +
+                "执行结束：步骤成功 " + session.okCount + " · 跳过 " + session.skipCount +
                     " · 失败 " + session.failCount,
                 session.failCount > 0,
             )

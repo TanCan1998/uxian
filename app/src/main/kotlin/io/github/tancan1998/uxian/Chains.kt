@@ -87,19 +87,13 @@ object Chains {
      */
     private fun rec(ctx: Context, name: String, body: () -> Result): Result {
         RunProgress.step("正在执行：" + ChainPlan.titleOf(name))
-        var r: Result? = null
-        try {
-            r = body()
-            ChainHistory.record(ctx, r)
-            return r
+        val result = try {
+            body()
         } catch (t: Throwable) {
-            // 没拿到 Result 时临时造一个，只为把失败写进历史
-            val bad = Result(name)
-            bad.fail("执行", t.message ?: t.javaClass.simpleName)
-            ChainHistory.record(ctx, bad)
-            if (r != null) throw t
-            return bad
+            Result(ChainPlan.titleOf(name)).apply { fail("执行", t.message ?: t.javaClass.simpleName) }
         }
+        ChainHistory.record(ctx, name, result)
+        return result
     }
 
     /**
@@ -1525,27 +1519,14 @@ object Chains {
         ))
     }
 
-    /**
-     * 桌面上有没有闲鱼币小组件。
-     *
-     * 这是「添加闲鱼币到桌面」这个任务的**申报渠道**：宿主查任务列表时会带
-     * `isWidgetInstalled`（抓包实证：加了组件后宿主传 true），服务端据此判定完成。
-     * 我们一直硬编码 false，所以这条任务永远做不成。
-     *
-     * 用 `AppWidgetManager.installedProviders` 判断，不猜具体 Provider 类名
-     * （类名混淆过，而且不同版本不一样）。
-     */
-    private fun widgetInstalled(ctx: Context): Boolean {
-        return try {
-            val mgr = android.appwidget.AppWidgetManager.getInstance(ctx)
-            val providers = mgr.installedProviders ?: return false
-            for (p in providers) {
-                if (p.provider != null && p.provider.packageName == ctx.packageName) return true
-            }
-            false
-        } catch (t: Throwable) {
-            false
-        }
+    /** 读取实际绑定的闲鱼币组件实例。系统注册了接收器不代表桌面已添加。 */
+    private fun widgetInstalled(ctx: Context): Boolean = try {
+        val manager = android.appwidget.AppWidgetManager.getInstance(ctx)
+        val provider = android.content.ComponentName(ctx.packageName,
+            "com.taobao.fleamarket.widget.biz.fishcoin.FishCoinWidgetProvider")
+        manager.getAppWidgetIds(provider).isNotEmpty()
+    } catch (ignored: Exception) {
+        false
     }
 
     private fun refreshMap(ctx: Context): JSONObject? = try {
@@ -1816,18 +1797,8 @@ object Chains {
 
     private fun tasksInner(ctx: Context, scene: Int = TASK_SCENE): Result {
         val r = Result("任务领奖")
-        val asac = requireAsac(ctx, r, "领奖", BusinessParams.TASK_BENEFIT) ?: return r
         val list = try {
-            call(
-                ctx, "mtop.taobao.idle.task.queryolivertasklist", "2.0",
-                data(
-                    "sceneId" to Num(scene.toLong()),
-                    "platform" to "Android",
-                    "osVersion" to android.os.Build.VERSION.RELEASE,
-                    "brand" to android.os.Build.BRAND,
-                    "isWidgetInstalled" to false,
-                ),
-            )
+            queryOliverList(ctx, scene)
         } catch (e: ApiError) {
             r.fail("查询任务", e.message ?: e.ret)
             return r
@@ -1861,6 +1832,7 @@ object Chains {
             return r
         }
 
+        val asac = requireAsac(ctx, r, "领奖", BusinessParams.TASK_BENEFIT) ?: return r
         var got = 0
         var failed = 0
         val claimed = ArrayList<Long>()
@@ -1922,16 +1894,7 @@ object Chains {
                 Thread.currentThread().interrupt()
             }
             try {
-                val re = call(
-                    ctx, "mtop.taobao.idle.task.queryolivertasklist", "2.0",
-                    data(
-                        "sceneId" to Num(scene.toLong()),
-                        "platform" to "Android",
-                        "osVersion" to android.os.Build.VERSION.RELEASE,
-                        "brand" to android.os.Build.BRAND,
-                        "isWidgetInstalled" to widgetInstalled(ctx),
-                    ),
-                )
+                val re = queryOliverList(ctx, scene)
                 var stillThere = 0
                 val arr2 = re.optJSONArray("taskList")
                 if (arr2 != null) {
@@ -1992,8 +1955,6 @@ object Chains {
 
     private fun challengeInner(ctx: Context): Result {
         val r = Result("多日挑战")
-        // 当前公开包装器不提供旧 awardIndexList 链所需的 asac，不借用任务或活动值。
-        val asac = requireAsac(ctx, r, "领奖", BusinessParams.CHALLENGE_AWARD) ?: return r
         val info = try {
             call(ctx, "mtop.idle.multi.day.challenge.info", "1.0", data())
         } catch (e: ApiError) {
@@ -2037,11 +1998,12 @@ object Chains {
         }
         r.ok("查询进度", "已领 $done 档，可领 $ready 档")
         if (claim.isEmpty()) {
-            r.skip("领奖", "没有可领的档位（要再做任务攒次数）")
-            r.state = "已领 $done 档"
+            r.skip("领奖", "当前没有可领取档位（已领 $done/${subs.length()} 档）")
+            r.state = "无可领档位"
             return r
         }
 
+        val asac = requireAsac(ctx, r, "领奖", BusinessParams.CHALLENGE_AWARD) ?: return r
         var got = 0
         for (idx in claim) {
             try {
@@ -2064,7 +2026,7 @@ object Chains {
                 }
             }
         }
-        r.state = if (got > 0) "领 $got 档" else "已领过"
+        r.state = if (got > 0) "本轮领取 $got 档" else if (r.healthy()) "档位已领取" else ""
         return r
     }
 
@@ -2287,20 +2249,9 @@ object Chains {
 
     private fun countdownInner(ctx: Context, scene: Int = TASK_SCENE, cashWaitSec: Int = -1): Result {
         val r = Result("任务触发")
-        val asac = requireAsac(ctx, r, "预检", BusinessParams.TASK_TRIGGER) ?: return r
-        val benefitAsac = requireAsac(ctx, r, "预检", BusinessParams.TASK_BENEFIT) ?: return r
         // ---- 1. 拉任务列表 ----
         val list = try {
-            call(
-                ctx, "mtop.taobao.idle.task.queryolivertasklist", "2.0",
-                data(
-                    "sceneId" to Num(scene.toLong()),
-                    "platform" to "Android",
-                    "osVersion" to android.os.Build.VERSION.RELEASE,
-                    "brand" to android.os.Build.BRAND,
-                    "isWidgetInstalled" to false,
-                ),
-            )
+            queryOliverList(ctx, scene)
         } catch (e: ApiError) {
             r.fail("查询任务", e.message ?: e.ret)
             return r
@@ -2312,25 +2263,16 @@ object Chains {
             return r
         }
 
-        // ---- 2. 挑目标：倒计时任务 + 可触发的浏览/视频任务 ----
-        //
-        // 三层过滤（照抄芝麻粒 TaskAlternative 的分层思路，见 TaskGuard）：
-        //   ① 黑名单 —— 失败过 3 次的不再发请求
-        //   ② 交易/履约类 —— 服务端要真实凭证，连试都不试，永久拉黑
-        //   ③ 外部 App —— 要第三方回调，同样永久拉黑
-        //   剩下的才进 targets，才花网络请求。
-        //
-        // target: deliveryId, 标题, 需等待秒数（0 = 无需等待）
+        // 先按当前列表区分自动推进与需用户完成的任务。
         ParamGuard.releaseCashLikeOnce(ctx)
         // 108327 已实测上报并成功领取一次，撤销历史永久黑名单。
         TaskBlacklist.clear(ctx, blackKey(108327L, TASK_SCENE))
         val targets = ArrayList<Target>()
         var deferred = 0      // 倒计时剩余太久，本轮跳过
         var blacklisted = 0   // 黑名单里躺着
-        var deal = 0          // 交易类
-        var extCount = 0      // 外部 App
-        var otherSkip = 0     // 其他（点击次数不够等）
+        var needsAction = 0
         var paramSkip = 0     // 本进程内已被参数拒绝（不再重复打）
+        val hasWidget = scene == TASK_SCENE && widgetInstalled(ctx)
         for (i in 0 until arr.length()) {
             val t = arr.optJSONObject(i) ?: continue
             if (t.optString("idleTaskStatus") != "ACCEPTED") continue
@@ -2340,6 +2282,19 @@ object Chains {
             val deliveryId = t.opt("deliveryId")?.toString()?.toLongOrNull() ?: continue
             val actionType = m.optString("actionType")
             val action = m.optString("action", "")
+
+            if (scene == TASK_SCENE) {
+                val reason = TaskGuard.signPagePrerequisite(
+                    title, action, actionType, ext?.optString("secondTaskChannel").orEmpty(),
+                    ext?.optString("andoridPackage").orEmpty().ifEmpty { ext?.optString("androidPackage").orEmpty() },
+                    hasWidget,
+                )
+                if (reason != null) {
+                    needsAction++
+                    r.skip(title, reason)
+                    continue
+                }
+            }
 
             // ① 黑名单：key 用 sceneId + deliveryId，标题只作展示。
             //    不用标题当 key —— 标题文案会变（「逛一逛」→「逛精选」），
@@ -2381,33 +2336,7 @@ object Chains {
             // 永远拿到默认值 1），所以多次点击类任务一律只点一次 —— 真 bug。
             val pg = t.optJSONObject("progressDTO")
             val needTimes = int(pg?.opt("needTimes"), 0)
-            val totalTimes = int(pg?.opt("loopTimes"), 1)
             val times = int(pg?.opt("times"), 0)
-
-            // ②③ 交易类 / 外部 App / 点击次数
-            // 判「要不要跳过」用的是**还差几次**（needTimes），不是总次数：
-            // 看视频类 loopTimes=4 但 needTimes=1 时一次就能推进完，按 totalTimes
-            // 判会把它当成「需点 4 次」直接跳过 —— 这就是视频任务一直不动的根因。
-            // 下面会按 needTimes 循环上报；此处只检查交易和外跳。
-            // 黑名单控制排除项；其余新任务以服务端返回结果决定能否完成。
-            val v = TaskGuard.judge("", "", 1, isCountDown)
-            if (!v.canTry) {
-                when (v.kind) {
-                    TaskGuard.KIND_DEAL -> {
-                        deal++
-                        TaskBlacklist.blockForever(ctx, key, title)
-                    }
-                    TaskGuard.KIND_EXTERNAL -> {
-                        // 外跳类**不永久拉黑**（照芝麻粒的判据：外跳类本应去尝试，
-                        // 把它当「已知做不了」永久拒绝，等于提前放弃一份奖励）。
-                        // 改为普通计数：试 3 次后冷却 3 天，期间不再发请求。
-                        extCount++
-                        ParamGuard.mark(ctx, key)
-                    }
-                    else -> otherSkip++
-                }
-                continue
-            }
 
             if (isCountDown) {
                 // 剩余时间在 extend.diceTaskCountDown.remainTime（秒）
@@ -2458,12 +2387,15 @@ object Chains {
                         t.optString("fromToken", ""), t.optString("implId", ""),
                     ),
                 )
+            } else if (scene == TASK_SCENE) {
+                needsAction++
+                r.skip(title, "请在签到页按提示完成，奖励同步后可自动领取")
             }
         }
         r.ok(
             "查询任务",
-            TaskGuard.summary(targets.size, deal, extCount, otherSkip) +
-                if (deferred > 0) "，$deferred 个倒计时剩余过久" else "",
+            "${targets.size} 项可自动推进 · $needsAction 项需操作或确认" +
+                if (deferred > 0) " · $deferred 项等待倒计时" else "",
         )
         if (paramSkip > 0) {
             r.skip("当天冷却", "$paramSkip 个任务今天已有失败记录，本轮跳过")
@@ -2472,10 +2404,12 @@ object Chains {
             r.skip("黑名单", "$blacklisted 个任务被黑名单拦截，本轮跳过")
         }
         if (targets.isEmpty()) {
-            r.skip("执行", "没有可做的倒计时/视频任务")
-            r.state = "无可做"
+            r.skip("执行", "当前没有可自动推进的任务")
+            r.state = if (needsAction > 0) "$needsAction 项待操作或确认" else "无可做"
             return r
         }
+        requireAsac(ctx, r, "进度上报", BusinessParams.TASK_TRIGGER) ?: return r
+        val benefitAsac = requireAsac(ctx, r, "领奖", BusinessParams.TASK_BENEFIT) ?: return r
 
         // 每个任务按最新状态推进：先上报，只有 AWARD 才领，再回读决定是否继续。
         var progressed = 0
@@ -2583,7 +2517,8 @@ object Chains {
             }
         }
         r.ok("回读", "完成 $completed 项，推进 $progressed 项，领奖 $awards 次；待完成 $left，待领 $ready")
-        r.state = "完成 $completed 项 · 领 $awards 次 · 剩 $left 项"
+        r.state = "完成 $completed 项 · 领 $awards 次 · 剩 $left 项" +
+            if (needsAction > 0) "（$needsAction 项待操作或确认）" else ""
         return r
     }
 

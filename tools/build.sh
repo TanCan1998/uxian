@@ -31,12 +31,22 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/assets" "$OUT/META-INF/xposed"
 STAMP=$(date +%m%d-%H%M%S)
 BT=app/src/main/kotlin/io/github/tancan1998/uxian/BuildTag.kt
 python3 - "$BT" "$STAMP" <<'PY'
-import re, sys
-p, stamp = sys.argv[1], sys.argv[2]
-s = open(p).read()
-s = re.sub(r'(var STAMP: String = ")[^"]*(")',
-           lambda m: m.group(1) + stamp + m.group(2), s, count=1)
-open(p, 'w').write(s)
+import json, re, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+stamp = sys.argv[2]
+version = json.loads(Path('release.json').read_text())['version_name']
+if not re.fullmatch(r'[A-Za-z0-9._+-]+', version):
+    raise SystemExit('Invalid version_name in release.json')
+source = path.read_text()
+source = re.sub(r'(var STAMP: String = ")[^"]*(")',
+                lambda match: match[1] + stamp + match[2], source, count=1)
+source, count = re.subn(r'(const val VERSION_NAME = ")[^"]*(")',
+                         lambda match: match[1] + version + match[2], source, count=1)
+if count != 1:
+    raise SystemExit('BuildTag version marker missing')
+path.write_text(source)
 PY
 echo "   build stamp: $STAMP"
 

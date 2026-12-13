@@ -10,29 +10,8 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/**
- * 业务链的**逐项执行**页面。
- *
- * 面板上的「手动」是一次跑完全部；这一页是每项单独跑（有时候只想补签个到，
- * 不想把掷骰子也带上）。
- *
- * ## 布局（用户明确要求）
- *
- * 每项一行：`标题  说明…………  [开关] [执行]`
- * 说明内联在标题后面，不再单独占一行 —— 见 [SettingsPanel.rowAction] 的注释。
- *
- * ## 交互约束（用户明确要求，都是被否定过的方向）
- *  - 触发一律按钮点击，**不用长按**
- *  - 文案全中文，不出现纯英文
- *  - 执行过程逐条显示（用户要看到停在哪一步），不能只有「成功/失败」
- *  - 二级页面复用 [PanelDialog] 的外壳，跟面板同一套观感
- *
- * 手动与自动共用开关；已关闭的功能不提供「执行」入口。
- */
+/** 按闲鱼页面归组，组内保留原任务开关与单独执行入口。 */
 object FeaturePanel {
-
-    // 与启动轮、定时轮和无头接口共用目录，新增入口只登记一次。
-    private val ITEMS = ChainPlan.entries
 
     fun show(activity: Activity) {
         val ctx: Context = activity
@@ -41,7 +20,7 @@ object FeaturePanel {
         val p = UiKit.dp(ctx, 12f)
         box.setPadding(p, UiKit.dp(ctx, 2f), p, p)
 
-        val tip = UiKit.hintView(ctx, "关闭后，手动和自动执行都会跳过该功能；已开始的功能不会中断。", 12f)
+        val tip = UiKit.hintView(ctx, "点「执行本组」运行组内已开启的任务。点组名展开，可单独执行或调整开关。", 12f)
         tip.setPadding(UiKit.dp(ctx, 4f), 0, UiKit.dp(ctx, 4f), UiKit.dp(ctx, 8f))
         box.addView(tip)
 
@@ -81,12 +60,51 @@ object FeaturePanel {
             }
         }.start()
 
-        for (it in ITEMS) box.addView(itemRow(activity, it, ::updateWarnings))
+        for (group in ChainPlan.groups) box.addView(groupCard(activity, group, ::updateWarnings))
 
         PanelDialog.show(
-            activity, "逐项执行", PanelDialog.scrollWrap(ctx, box),
+            activity, "任务中心", PanelDialog.scrollWrap(ctx, box),
             ratio = PanelDialog.AUTO,
         )
+    }
+
+    private fun groupCard(activity: Activity, group: ChainPlan.Group, onChange: () -> Unit): View {
+        val card = UiKit.card(activity)
+        UiKit.marginBottom(activity, card, 8f)
+        val header = UiKit.row(activity)
+        val title = UiKit.textView(activity, group.title + "  ▸", 15f)
+        title.setTypeface(title.typeface, Typeface.BOLD)
+        val options = UiKit.column(activity)
+        options.visibility = View.GONE
+        title.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        header.addView(title)
+        val button = UiKit.pillButton(activity, "执行本组")
+        header.addView(button)
+        fun updateButton() {
+            val enabled = group.isEnabled(activity)
+            button.isEnabled = enabled
+            button.alpha = if (enabled) 1f else 0.4f
+            button.text = if (enabled) "执行本组" else "已关闭"
+        }
+        header.setOnClickListener {
+            val expand = options.visibility != View.VISIBLE
+            options.visibility = if (expand) View.VISIBLE else View.GONE
+            title.text = group.title + if (expand) "  ▾" else "  ▸"
+        }
+        button.setOnClickListener {
+            RunProgressPanel.launch(activity, activity, group.id, group.title, button, ::updateButton)
+        }
+        for (entry in ChainPlan.select(group.id)) {
+            options.addView(UiKit.divider(activity))
+            options.addView(itemRow(activity, entry) {
+                updateButton()
+                onChange()
+            })
+        }
+        card.addView(header)
+        card.addView(options)
+        updateButton()
+        return card
     }
 
     /** 一行功能：复用设置面板的开关样式，关闭后禁用单项执行。 */
@@ -105,8 +123,6 @@ object FeaturePanel {
                 onChange()
             },
         ) as LinearLayout
-        row.background = UiKit.roundRect(Theme.of(activity).card(), UiKit.dp(activity, 10f).toFloat())
-        UiKit.marginBottom(activity, row, 8f)
         val lp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         )
