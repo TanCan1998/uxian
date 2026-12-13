@@ -5,3 +5,6 @@
 *.sh text eol=lf
 
 *.png binary
+
+# Build, release, and test tooling. The in-app HTML and JavaScript assets remain source.
+/tools/** linguist-detectable=false
