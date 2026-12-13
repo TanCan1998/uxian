@@ -1,0 +1,7 @@
+* text=auto eol=lf
+
+*.kt diff=kotlin
+*.py diff=python
+*.sh text eol=lf
+
+*.png binary
