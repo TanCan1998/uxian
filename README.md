@@ -1,5 +1,9 @@
 # U 闲
 
+[![Android CI](https://github.com/TanCan1998/uxian/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TanCan1998/uxian/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/TanCan1998/uxian?style=flat-square&logo=github)](https://github.com/TanCan1998/uxian/releases/latest)
+[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
+
 当前版本 **1.6**，版本码 11061783，沿用正式签名，可覆盖 1.5。本版按闲鱼页面整理任务中心，改进执行记录，并接入签到页遗漏的任务状态。
 
 **AI 生成项目**：本项目主要代码、文档、测试及构建配置由 AI（OpenAI ChatGPT / Codex，通过 Minis）生成并迭代，由项目维护者提出需求、审核并提供实测反馈。AI 生成不代表已经过完整人工安全审计。
