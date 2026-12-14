@@ -2,7 +2,11 @@
 
 [![Android CI](https://github.com/TanCan1998/uxian/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TanCan1998/uxian/actions/workflows/build.yml)
 [![Latest release](https://img.shields.io/github/v/release/TanCan1998/uxian?style=flat-square&logo=github)](https://github.com/TanCan1998/uxian/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/TanCan1998/uxian/total?style=flat-square&logo=github&label=downloads&cacheSeconds=600)](https://github.com/TanCan1998/uxian/releases)
 [![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/TanCan1998/uxian?style=flat-square&logo=github&label=stars&cacheSeconds=600)](https://github.com/TanCan1998/uxian/stargazers)
+[![Forks](https://img.shields.io/github/forks/TanCan1998/uxian?style=flat-square&logo=github&label=forks&cacheSeconds=600)](https://github.com/TanCan1998/uxian/forks)
+[![Last commit](https://img.shields.io/github/last-commit/TanCan1998/uxian?style=flat-square&logo=git&label=last%20commit)](https://github.com/TanCan1998/uxian/commits/main)
 
 当前版本 **1.6**，版本码 11061783，沿用正式签名，可覆盖 1.5。本版按闲鱼页面整理任务中心，改进执行记录，并接入签到页遗漏的任务状态。
 
