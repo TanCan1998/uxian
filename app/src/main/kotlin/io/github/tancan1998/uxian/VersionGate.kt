@@ -17,8 +17,8 @@ import android.content.pm.PackageManager
 object VersionGate {
 
     /** 本模块实测适配的闲鱼版本 */
-    const val SUPPORTED_VERSION = "7.28.80"
-    const val SUPPORTED_VERSION_CODE = 525
+    const val SUPPORTED_VERSION = "7.29.80"
+    const val SUPPORTED_VERSION_CODE = 539
 
     @Volatile @JvmField var currentVersion: String = ""
     @Volatile @JvmField var currentCode: Int = 0

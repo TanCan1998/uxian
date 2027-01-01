@@ -85,7 +85,7 @@ object Chains {
      * 保证「面板点了」「无头通道调了」「一键全做跑了」三种情况都留痕。
      * 异常也记一条失败，不能因为抛异常就丢掉「今天试过」这个事实。
      */
-    private fun rec(ctx: Context, name: String, body: () -> Result): Result {
+    internal fun rec(ctx: Context, name: String, body: () -> Result): Result {
         RunProgress.step("正在执行：" + ChainPlan.titleOf(name))
         val result = try {
             body()
@@ -110,11 +110,11 @@ object Chains {
      */
     class Num(val v: Long)
 
-    private fun env(): JSONObject = JSONObject()
+    internal fun env(): JSONObject = JSONObject()
         .put("fishAdCode", AD_CODE)
         .put("gps", GPS)
 
-    private fun data(vararg kv: Pair<String, Any?>): String {
+    internal fun data(vararg kv: Pair<String, Any?>): String {
         val o = env()
         for ((k, v) in kv) {
             when (v) {
@@ -139,7 +139,7 @@ object Chains {
      *   - 返回 `{"ret":"FAIL_...","_diag":...}` 这种带 ret 的 JSON
      * 两种都要识别，否则失败会被当成「成功但空数据」。
      */
-    private fun call(
+    internal fun call(
         ctx: Context,
         api: String,
         ver: String,
@@ -198,7 +198,7 @@ object Chains {
      * 实测 `FAIL_BIZ_SERVER_ERROR` 九成是版本号不对（energy.issue 只有 2.0 通），
      * 而 mtop 不会报 API_NOT_FOUNDED —— 所以只能挨个试，并记住能用的那个。
      */
-    private fun callVersioned(
+    internal fun callVersioned(
         ctx: Context,
         api: String,
         body: String,
@@ -224,13 +224,13 @@ object Chains {
     }
 
     /** mtop 的布尔/数字字段类型不稳定，统一归一 */
-    private fun flag(v: Any?): Boolean {
+    internal fun flag(v: Any?): Boolean {
         if (v is Boolean) return v
         val s = v?.toString()?.trim()?.lowercase() ?: return false
         return s == "true" || s == "1"
     }
 
-    private fun int(v: Any?, d: Int = 0): Int = when (v) {
+    internal fun int(v: Any?, d: Int = 0): Int = when (v) {
         is Int -> v
         is Long -> v.toInt()
         is Number -> v.toInt()
@@ -415,7 +415,8 @@ object Chains {
                     // canFeedTime=0 表示可喂，非 0 是冷却剩余
                     val cd = res.opt("canFeedTime")
                     if (int(cd, 0) != 0) {
-                        r.fail("喂养", "冷却中（canFeedTime=$cd）")
+                        // 冷却中不是失败：今天已经喂过，等 canFeedTime 过去再喂
+                        r.skip("喂养", "冷却中（canFeedTime=$cd），稍后再喂")
                     } else {
                         fed++
                     }
@@ -581,308 +582,6 @@ object Chains {
         return null
     }
 
-    // ================================================================ 3 现金红包
-
-    /** 缺少该 api/scene 的业务参数只跳过，不记未登录或任务失败。 */
-    private fun requireAsac(ctx: Context, r: Result, step: String, scope: BusinessParams.Scope): String? {
-        val ar = ApiInit.ensureAsac(ctx, scope)
-        if (ar.refreshed) r.ok("业务参数", "已按接口和场景更新")
-        if (ar.paused) {
-            r.skip(step, ApiInit.actionHint(ctx))
-            r.state = "暂停中"
-            return null
-        }
-        if (ar.value.isEmpty()) {
-            r.skip(step, ApiInit.actionHint(ctx))
-            r.state = "业务参数待获取"
-            return null
-        }
-        return ar.value
-    }
-
-    /** 只读该业务作用域的持久化值，不扫描任意接口请求头。 */
-    fun cachedAsac(ctx: Context, scope: BusinessParams.Scope): String = BusinessParams.cached(ctx, scope)
-
-    /** 从公开 HTML 动态定位业务 JS；不会调用活动 API 来给任务填参数。 */
-    fun refreshAsac(ctx: Context, scope: BusinessParams.Scope): String = BusinessParams.resolve(ctx, scope)
-
-    /**
-     * 供 [ChainPreflight] 用的只读入口：查寻宝地图当前骰子数。
-     * 只调 `game.refresh`（只读），不掷骰、不消耗次数。
-     */
-    fun peekTreasure(ctx: Context): Int {
-        val g = call(
-            ctx, "mtop.taobao.idle.treasure.hunt.map.game.refresh", "1.0", data(),
-        )
-        val ui = g.optJSONObject("refreshGameData")?.optJSONObject("userInfo")
-            ?: throw ApiError("NO_USERINFO", "响应里没有 userInfo")
-        return int(ui.opt("diceNum"))
-    }
-
-    /**
-     * 现金签到拆红包：main 查有没有 → open 拆。
-     *
-     * 两个接口都必须带 `asac`（缺了报 FAIL_SYS_BIZPARAM_MISSED「服务竟然出错」），
-     * 参数按两个接口分别取；公开配置没有对应包装器时明确跳过。
-     */
-    private fun cash(ctx: Context): Result {
-        return rec(ctx, "cash") {
-            // 顺序很重要：**先做任务再拆红包** —— 任务完成会发红包（redEnvNum+1），
-            // 拆红包读的是同一份状态；反过来做，这轮拿到的红包要等下一轮才拆。
-            val r = cashTasksInner(ctx)
-            try {
-                val c = cashInner(ctx)
-                for (st in c.steps) r.steps.add(st)
-                if (c.skipped) r.skipped = true
-                val tail = c.state
-                if (tail.isNotEmpty()) r.state = (r.state + " · " + tail).trim(' ', '·')
-            } catch (e: Throwable) {
-                r.skip("拆红包", "执行异常 " + e.javaClass.simpleName)
-            }
-            r
-        }
-    }
-
-    /** 现金停留奖励属于独立 Oliver 场景，不能混入 7066 的任务引擎。 */
-    private fun cashStay(ctx: Context): Result = rec(ctx, "cashstay") {
-        val r = Result("现金停留任务")
-        val existing = tasksInner(ctx, CASH_SCENE)
-        for (step in existing.steps) r.steps.add(step)
-        r.skipped = existing.skipped
-        r.state = existing.state
-        val asac = requireAsac(ctx, r, "停留信息", BusinessParams.CASH_MAIN)
-        if (asac != null) {
-            try {
-                val main = call(ctx, "mtop.idle.play.signin.cash.main", "1.0", data("asac" to asac))
-                val task = main.optJSONObject("timeTask")
-                val wait = int(task?.opt("time"), -1)
-                if (wait < 0 || wait > WAIT_LIMIT_SEC) {
-                    r.skip("停留任务", if (wait < 0) "现金页未提供等待信息，本轮未上报" else "剩余 $wait 秒，留待后续执行")
-                } else {
-                    val progress = countdownInner(ctx, CASH_SCENE, wait)
-                    for (step in progress.steps) r.steps.add(step)
-                    if (progress.skipped) r.skipped = true
-                    r.state = progress.state
-                }
-            } catch (e: ApiError) {
-                r.fail("停留信息", e.message ?: e.ret)
-            }
-        }
-        r
-    }
-
-    private fun cashInner(ctx: Context): Result {
-        val r = Result("现金红包")
-        val asac = requireAsac(ctx, r, "拆红包", BusinessParams.CASH_MAIN) ?: return r
-        val openAsac = requireAsac(ctx, r, "拆红包", BusinessParams.CASH_OPEN) ?: return r
-        try {
-            val m = call(
-                ctx, "mtop.idle.play.signin.cash.main", "1.0",
-                data("asac" to asac),
-            )
-            val num = int(m.opt("signCashNum"))
-            val threshold = int(m.opt("signCashThreshold"))
-            // 能不能拆看 `redEnvNum`（页面上「还有 N 个可拆」），
-            // 不是 currentBonus —— 实测红包页显示「还有两个可拆」时 currentBonus 是 false
-            val envNum = int(m.opt("redEnvNum"))
-            if (!flag(m.opt("currentBonus")) && envNum <= 0) {
-                UserData.cash(ctx, num, threshold, envNum)
-                r.skip("拆红包", "当前没有可拆红包（已攒 $num/$threshold）")
-                r.state = "已攒 $num/$threshold"
-                return r
-            }
-            // 红包可能有好几个（页面上「剩余 N 个」）：按 redEnvNum 连着拆完，
-            // 一次只拆一个的话，剩下的要等下一轮 —— 用户看到的就是「明明还有 11 个」。
-            var opened = 0
-            var totalAmount = 0
-            val cap = if (envNum > 30) 30 else if (envNum > 0) envNum else 1
-            while (opened < cap) {
-                val o = call(
-                    ctx, "mtop.idle.play.signin.cash.open", "1.0",
-                    data("asac" to openAsac),
-                )
-                totalAmount += int(o.opt("amount"))
-                opened++
-            }
-            val after = call(
-                ctx, "mtop.idle.play.signin.cash.main", "1.0",
-                data("asac" to asac),
-            )
-            val left = int(after.opt("redEnvNum"))
-            UserData.cash(
-                ctx, int(after.opt("signCashNum")), int(after.opt("signCashThreshold")), left,
-            )
-            r.ok(
-                "拆红包",
-                "拆 $opened 个共 $totalAmount 分，累计 ${int(after.opt("signCashNum"))}/$threshold" +
-                    if (left > 0) "，还剩 $left 个" else "",
-            )
-            r.state = "拆 $opened 个 +$totalAmount 分"
-        } catch (e: ApiError) {
-            r.fail("拆红包", e.message ?: e.ret)
-        }
-        return r
-    }
-
-    /**
-     * 现金红包页的任务（pentaprism 场景 7066）。
-     *
-     * 抓包实证（2026-11-01 02:40，用户手动领两个红包时）：
-     * ```
-     * pentaprism.scene.query   {sceneId:7066}            → model[] 15 条任务
-     * pentaprism.scene.trigger {taskParams + fishAdCode/gps} → 完成 / 领红包
-     * ```
-     * `taskParams` 就是查询结果里每条任务自带的：
-     * `{activityId:100104, awardIndex:1, deliveryId, fromToken, implId, samplingRate, sceneId:7066}`。
-     *
-     * 处理策略（每轮最多 16 次写，避免一次打太多写接口）：
-     *   - `status=AWARDING`：已完成待领，直接 trigger 领红包
-     *   - `status=ACCEPTED` 且 `taskType=system_task_customize`：站内行为类
-     *     （「每天从我的进入」「看视频得红包」「逛商城 15s」），直接 trigger 上报
-     *   - 其余（task_jump 外跳、小游戏、浏览商品）：跳过，等真实行为
-     */
-    private fun cashTasksInner(ctx: Context): Result {
-        val r = Result("现金任务")
-        try {
-            val q = call(
-                ctx, "mtop.taobao.pentaprism.scene.query", "1.0",
-                data("sceneId" to Num(CASH_SCENE_PENTA.toLong())),
-            )
-            val arr = q.optJSONArray("model")
-            if (arr == null || arr.length() == 0) {
-                r.skip("查询", "现金页没有任务")
-                r.state = "无任务"
-                return r
-            }
-            var done = 0
-            var skipped = 0
-            var tried = 0
-            for (i in 0 until arr.length()) {
-                if (tried >= W_CASH) break
-                val m = arr.optJSONObject(i) ?: continue
-                val status = m.optString("status", "")
-                val type = m.optString("taskType", "")
-                val title = m.optJSONObject("assets")?.optString("title", "") ?: ""
-                if (status == "COMPLETE") continue
-                val claim = status == "AWARDING"
-                // 站内行为类 + 小游戏类都能自助上报（实测「消了还想消闯1关」
-                // trigger 后 ACCEPTED → AWARDING）；只有外跳类要真实第三方行为
-                val act = m.optJSONObject("assets")?.optString("action", "") ?: ""
-                // 以下类型已逐项验证可走 Oliver 上报，现金页仍用场景接口领奖。
-                val useOliver = type == "system_task_customize" ||
-                    type == "system_task_browse" || type == "task_customize" ||
-                    // 鱼塘/活动跳转同样接受 Oliver 上报（实测 0→1），不再一律跳过
-                    type == "task_jump"
-                val inline = useOliver || act.contains("minigame") || act.contains("fish-game")
-                if (!claim && !inline) {
-                    skipped++
-                    continue
-                }
-                // 现金页的 system_task_customize 是站内广告/浏览任务，
-                // action 虽是 fleamarket:// 或 H5 链接，但服务端接受 Oliver 上报；
-                // 不能按「外跳 App」过滤，否则视频/商城/搜索会被整批跳过（实测）。
-                val tp = m.optJSONObject("taskParams")
-                if (tp == null) {
-                    r.skip(title, "缺少 taskParams")
-                    continue
-                }
-                // 已完成待领（AWARDING）走 **scene.award**，只有做任务才走 scene.trigger。
-                // 抓包实证（02:21:24）：宿主点「领红包」调的是 pentaprism.scene.award，
-                // 参数和 trigger 完全一样 —— 之前用 trigger 领，服务端不认，状态一直挂 AWARDING。
-                val api = if (claim) "mtop.taobao.pentaprism.scene.award" else "mtop.taobao.pentaprism.scene.trigger"
-                try {
-                    if (useOliver) {
-                        val did = tp.optLong("deliveryId")
-                        val before = m.optJSONObject("progress")?.optInt("times", 0) ?: 0
-                        var current = m
-                        var awards = 0
-                        while (tried < W_CASH) {
-                            val state = current.optString("status", "")
-                            val params = current.optJSONObject("taskParams") ?: break
-                            val progress = current.optJSONObject("progress") ?: break
-                            if (state == "AWARDING") {
-                                tried++
-                                val award = call(ctx, "mtop.taobao.pentaprism.scene.award", "1.0", data(
-                                    "activityId" to Num(params.optLong("activityId")),
-                                    "awardIndex" to Num(params.optLong("awardIndex")),
-                                    "deliveryId" to Num(did),
-                                    "fromToken" to params.optString("fromToken", ""),
-                                    "implId" to params.optString("implId", ""),
-                                    "samplingRate" to Num(params.optLong("samplingRate")),
-                                    "sceneId" to Num(params.optLong("sceneId")),
-                                ))
-                                val rewards = award.optJSONObject("model")?.optJSONArray("rewards")
-                                var sent = false
-                                if (rewards != null) for (k in 0 until rewards.length()) {
-                                    if (rewards.optJSONObject(k)?.optString("errorCode") == "SENT") sent = true
-                                }
-                                if (!sent) { r.skip(title, "领奖未确认发放"); break }
-                                awards++
-                            } else if (state == "ACCEPTED" && progress.optInt("needTimes", 0) > 0) {
-                                tried++
-                                val reported = call(ctx, "mtop.taobao.idle.task.uploadOliverTaskTrigger", "1.0", data(
-                                    "deliveryId" to did.toString(),
-                                    "sceneId" to params.optString("sceneId", ""),
-                                    "implId" to Num(System.currentTimeMillis()),
-                                ))
-                                val after = reported.optJSONObject("taskDTO")?.optJSONObject("progressDTO")?.optInt("times", -1) ?: -1
-                                if (after <= progress.optInt("times", 0)) { r.skip(title, "上报后进度未增加"); break }
-                            } else break
-                            try { Thread.sleep(1200L) } catch (e: InterruptedException) {
-                                Thread.currentThread().interrupt()
-                                r.skip(title, "任务已中断")
-                                break
-                            }
-                            val refreshed = call(ctx, "mtop.taobao.pentaprism.scene.query", "1.0", data("sceneId" to Num(CASH_SCENE_PENTA.toLong())))
-                            val models = refreshed.optJSONArray("model") ?: break
-                            var found: JSONObject? = null
-                            for (k in 0 until models.length()) {
-                                val item = models.optJSONObject(k) ?: continue
-                                if (item.optJSONObject("taskParams")?.optLong("deliveryId") == did) { found = item; break }
-                            }
-                            current = found ?: break
-                        }
-                        val after = current.optJSONObject("progress")?.optInt("times", before) ?: before
-                        if (after > before || awards > 0) { done++; r.ok(title, "进度 $before → $after，领取 $awards 次") }
-                        continue
-                    }
-                    call(
-                        ctx, api, "1.0",
-                        data(
-                            "activityId" to Num(tp.optLong("activityId")),
-                            "awardIndex" to Num(tp.optLong("awardIndex")),
-                            "deliveryId" to Num(tp.optLong("deliveryId")),
-                            "fromToken" to tp.optString("fromToken", ""),
-                            "implId" to tp.optString("implId", ""),
-                            "samplingRate" to Num(tp.optLong("samplingRate")),
-                            "sceneId" to Num(tp.optLong("sceneId")),
-                        ),
-                    )
-                    done++
-                    tried++
-                    r.ok(title, if (claim) "已领取" else "已上报")
-                } catch (e: ApiError) {
-                    tried++
-                    if (ApiInit.noteFailure(ctx, e.ret, e.message ?: "")) {
-                        r.skip("现金任务", "服务端限流，本轮中止")
-                        r.state = "触发限流，已暂停"
-                        return r
-                    }
-                    r.skip(title, e.ret)
-                }
-            }
-            if (skipped > 0) r.skip("跳过", "$skipped 条任务不在当前支持的类型中")
-            r.state = when {
-                done > 0 -> "完成 $done 条"
-                skipped > 0 -> "有任务未处理"
-                else -> "无任务"
-            }
-        } catch (e: ApiError) {
-            r.fail("查询", e.message ?: e.ret)
-        }
-        return r
-    }
-
     /**
      * 闲鱼会员/等级页（`/fish-er-home`）能自动做的部分。
      *
@@ -993,327 +692,6 @@ object Chains {
     }
 
     /**
-     * 闲鱼游戏频道任务（`mini.game.task.channel.query`，28 条）。
-     *
-     * 抓包（03:16，用户打开游戏频道）：
-     * ```
-     * mini.game.task.channel.query {fishAdCode,gps} → tasks[] 28 条
-     *    字段：taskId/activityId/taskType/taskAction/taskStatus/currentValue/taskValue
-     *    taskType：level(16) / channel_revisit(2) / channel_click / action(4) / commercial(4)
-     * mini.game.task.channel.revisit.complete {reportId:"revisit-<ms>-<rand>", sourceId}
-     * ```
-     * 目前只接「进频道/桌面入口」这类（channel_revisit）—— 实测
-     * `revisit.complete` 回 `{"result":true}`；`level` 类要等抓到游戏内的上报接口。
-     */
-    private fun gameTasks(ctx: Context): Result {
-        return rec(ctx, "game") {
-            val r = Result("闲鱼游戏")
-            try {
-                // 游戏赚币是独立列表，先处理，避免频道无任务时提前返回把它跳过。
-                val coin = coinGameTasks(ctx, r)
-                // 顺手取一次游戏币余额（同一个体系，面板要用）
-                try {
-                    val pt = call(
-                        ctx, "mtop.taobao.idle.mini.game.point.withdraw.query", "1.0", data(),
-                    )
-                    UserData.point(ctx, int(pt.opt("gamePointBalance")))
-                } catch (ignored: ApiError) {
-                }
-                val q = call(
-                    ctx, "mtop.taobao.idle.mini.game.task.channel.query", "1.0", data(),
-                )
-                val arr = q.optJSONArray("tasks")
-                if (arr == null || arr.length() == 0) {
-                    r.skip("查询", "频道没有任务")
-                    r.state = "无任务"
-                    return@rec r
-                }
-                var done = 0
-                var claimed = 0
-                var failed = 0
-                var skipped = 0
-                val gameAsac = try {
-                    BusinessParams.resolve(ctx, BusinessParams.TASK_TRIGGER)
-                } catch (e: Throwable) {
-                    ""
-                }
-                for (i in 0 until arr.length()) {
-                    val t = arr.optJSONObject(i) ?: continue
-                    val type = t.optString("taskType", "")
-                    val action = t.optString("taskAction", "")
-                    val st = t.optString("taskStatus", "")
-                    val title = t.optString("title", "")
-                    val taskId = t.optString("taskId", "")
-                    if (st == "COMPLETE" || taskId.isEmpty()) continue
-
-                    // ① 已达成待领 → mini.game.task.award（抓包 03:22:45）
-                    if (st == "AWARD") {
-                        try {
-                            call(
-                                ctx, "mtop.taobao.idle.mini.game.task.award", "1.0",
-                                data(
-                                    "taskId" to taskId,
-                                    "taskScene" to t.optString("taskScene", "GAME_CHANNEL"),
-                                    "asac" to gameAsac,
-                                ),
-                            )
-                            claimed++
-                            r.ok(title, "已领")
-                        } catch (e: ApiError) {
-                            if (ApiInit.noteFailure(ctx, e.ret, e.message ?: "")) {
-                                r.fail(title, "服务端限流，本轮中止")
-                                return@rec r
-                            }
-                            if (e.ret.contains("TASK_NOT_FOUND")) {
-                                try {
-                                    val activityId = t.optString("activityId", "")
-                                    val show = call(ctx, "mtop.taobao.idle.oliver.show", "2.0", data(
-                                        "activityId" to activityId, "extend" to JSONObject(),
-                                        "needBenefits" to true, "needDetails" to false,
-                                        "needHadWin" to false, "showEmptyInventory" to false,
-                                        "withInventoryDetail" to false,
-                                    ))
-                                    val activityAsac = show.optJSONObject("activityDO")?.optString("asac", "") ?: ""
-                                    val instance = taskId.toLongOrNull() ?: 0L
-                                    if (activityId.isEmpty() || activityAsac.isEmpty() || instance == 0L) {
-                                        r.skip(title, "活动领奖参数缺失")
-                                    } else {
-                                        val award = call(ctx, "mtop.taobao.idle.joy.community.activity.task.award", "1.0", data(
-                                            "activityId" to activityId, "taskId" to Num(instance),
-                                            "awardIndexList" to "1", "asac" to activityAsac,
-                                        ))
-                                        val fails = award.optJSONArray("failIndexList")
-                                        if (fails != null && fails.length() == 0) {
-                                            claimed++; r.ok(title, "活动奖励已领取")
-                                        } else r.skip(title, "活动奖励未确认")
-                                    }
-                                } catch (fallback: ApiError) {
-                                    if (ApiInit.noteFailure(ctx, fallback.ret, fallback.message ?: "")) {
-                                        r.fail(title, "服务端限流，本轮中止")
-                                        return@rec r
-                                    }
-                                    r.skip(title, "活动领奖失败（${fallback.ret}）")
-                                }
-                            } else r.skip(title, "领奖失败（" + e.ret + "）")
-                        }
-                        continue
-                    }
-
-                    // ② 进频道类 → revisit.complete（带 sourceId）
-                    // ③ 其余（关卡 / 动作 / 点击）→ channel.complete 自助上报
-                    //    抓包 03:21:53：{reportId:"click-<ms>-<rand>", taskId}
-                    //    → {"completed":true,"currentValue":1,"targetValue":1,"taskStatus":"AWARD"}
-                    // 三类上报接口（抓包对应）：
-                    //   channel_revisit → revisit.complete {reportId, sourceId}
-                    //   channel_click / 无类型 → channel.complete {reportId, taskId}
-                    //   action（游戏内动作）→ task.complete
-                    //        {action:taskAction, appkey, payload:{value:taskValue},
-                    //         reportId:<uuid>, taskId, taskScene}
-                    //       抓包 03:37:08：action=baozi10_complete / value=20 → AWARD
-                    //   level（过关）→ 还没抓到，跳过
-                    val clickable = type.isEmpty() || type == "channel_click"
-                    val actType = type == "action" && action.isNotEmpty()
-                    // level 类：抓包 03:44:40 —— {appkey, progressValue:1, reportId, taskId, taskScene}
-                    // 注意用的是 progressValue，不是 action+payload
-                    val levelType = type == "level"
-                    if (!clickable && !actType && !levelType && type != "channel_revisit" && type != "commercial") {
-                        skipped++
-                        r.skip(title, "未识别的任务类型：$type")
-                        continue
-                    }
-                    val res = try {
-                        if (type == "commercial") {
-                            val response = call(ctx, "mtop.taobao.idle.task.uploadOliverTaskTrigger", "1.0", data(
-                                "deliveryId" to taskId,
-                                "sceneId" to t.optString("activityId", ""),
-                                "implId" to Num(System.currentTimeMillis()),
-                            ))
-                            val status = response.optJSONObject("taskDTO")?.optString("idleTaskStatus", "") ?: ""
-                            JSONObject().put("completed", status == "AWARD").put("taskStatus", status)
-                        } else if (type == "channel_revisit") {
-                            call(
-                                ctx, "mtop.taobao.idle.mini.game.task.channel.revisit.complete", "1.0",
-                                data(
-                                    "reportId" to "revisit-" + System.currentTimeMillis() + "-" + (1000..9999).random(),
-                                    "sourceId" to (if (action.isEmpty()) "zhurukou" else action),
-                                ),
-                            )
-                        } else if (levelType) {
-                            val target = if (int(t.opt("taskValue"), 0) > 0) int(t.opt("taskValue")) else 1
-                            call(
-                                ctx, "mtop.taobao.idle.mini.game.task.complete", "1.0",
-                                data(
-                                    "appkey" to (t.optJSONObject("game")?.optString("appkey", "") ?: ""),
-                                    "progressValue" to Num(target.toLong()),
-                                    "reportId" to java.util.UUID.randomUUID().toString(),
-                                    "taskId" to taskId,
-                                    "taskScene" to t.optString("taskScene", "GAME_CHANNEL"),
-                                ),
-                            )
-                        } else if (actType) {
-                            call(
-                                ctx, "mtop.taobao.idle.mini.game.task.complete", "1.0",
-                                data(
-                                    "action" to action,
-                                    "appkey" to (t.optJSONObject("game")?.optString("appkey", "") ?: ""),
-                                    "payload" to org.json.JSONObject().put(
-                                        "value", if (int(t.opt("taskValue"), 0) > 0) int(t.opt("taskValue")) else 1,
-                                    ),
-                                    "reportId" to java.util.UUID.randomUUID().toString(),
-                                    "taskId" to taskId,
-                                    "taskScene" to t.optString("taskScene", "GAME_CHANNEL"),
-                                ),
-                            )
-                        } else {
-                            call(
-                                ctx, "mtop.taobao.idle.mini.game.task.channel.complete", "1.0",
-                                data(
-                                    "reportId" to "click-" + System.currentTimeMillis() + "-" + (1000..9999).random(),
-                                    "taskId" to taskId,
-                                ),
-                            )
-                        }
-                    } catch (e: ApiError) {
-                        if (ApiInit.noteFailure(ctx, e.ret, e.message ?: "")) {
-                            r.fail(title, "服务端限流，本轮中止")
-                            return@rec r
-                        }
-                        failed++
-                        r.skip(title, e.ret)
-                        continue
-                    }
-                    val okDone = flag(res.opt("completed")) || flag(res.opt("result"))
-                    if (okDone) {
-                        done++
-                        if (res.optString("taskStatus", "") == "AWARD") {
-                            try {
-                                val award = call(ctx, "mtop.taobao.idle.mini.game.task.award", "1.0", data(
-                                    "taskId" to taskId,
-                                    "taskScene" to t.optString("taskScene", "GAME_CHANNEL"),
-                                    "asac" to gameAsac,
-                                ))
-                                if (flag(award.opt("awarded"))) {
-                                    claimed++
-                                    r.ok(title, "已上报并领取")
-                                } else r.skip(title, "已上报，领取结果待核实")
-                            } catch (e: ApiError) {
-                                if (ApiInit.noteFailure(ctx, e.ret, e.message ?: "")) {
-                                    r.fail(title, "服务端限流，本轮中止")
-                                    return@rec r
-                                }
-                                r.skip(title, "已上报，领奖失败（${e.ret}）")
-                            }
-                        } else r.ok(title, "已上报")
-                    } else {
-                        failed++
-                        r.skip(title, "未完成")
-                    }
-                    try { Thread.sleep(300L) } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
-                    }
-                    if (done + claimed >= W_GAME_CHANNEL) break
-                }
-                r.state = when {
-                    claimed > 0 || done > 0 -> "上报 $done · 领 $claimed"
-                    coin[0] > 0 || coin[1] > 0 -> "赚币 上报 " + coin[0] + " · 领 " + coin[1]
-                    failed > 0 -> "本轮未成"
-                    skipped > 0 -> "只剩广告任务"
-                    else -> "无可做"
-                }
-                if (coin[0] + coin[1] > 0) {
-                    r.ok("游戏赚币合计", "上报 " + coin[0] + " · 领取 " + coin[1])
-                    r.state = (r.state + " · 赚币 领 " + coin[1]).trim(' ', '·')
-                }
-            } catch (e: ApiError) {
-                r.fail("查询", e.message ?: e.ret)
-            }
-            r
-        }
-    }
-
-    /**
-     * 游戏赚币列表：`mini.game.task.center.query`。
-     *
-     * 每个游戏带一个任务（level / action）。关卡用 progressValue，
-     * 动作用 action + payload.value；上报后状态变 AWARD，再用
-     * `mini.game.task.award`（只带 taskId）领取。每轮最多 24 个任务（48 次写），间隔 250ms。
-     *
-     * @return [上报数, 领取数]
-     */
-    private fun coinGameTasks(ctx: Context, r: Result): IntArray {
-        var done = 0
-        var awarded = 0
-        try {
-            val center = call(ctx, "mtop.taobao.idle.mini.game.task.center.query", "1.0", data())
-            val games = center.optJSONArray("games") ?: return intArrayOf(0, 0)
-            for (i in 0 until games.length()) {
-                if (done + awarded >= W_GAME_COIN || ApiInit.paused(ctx) || Thread.currentThread().isInterrupted) break
-                val g = games.optJSONObject(i) ?: continue
-                val t = g.optJSONObject("task") ?: continue
-                val taskId = t.optString("taskId", "")
-                if (taskId.isEmpty()) continue
-                val st = t.optString("taskStatus", "")
-                if (st == "COMPLETE") continue
-                val title = t.optString("title", "游戏赚币")
-                if (st == "ACCEPTED") {
-                    val type = t.optString("taskType", "")
-                    val value = int(t.opt("taskValue"), 1)
-                    try {
-                        val res = when (type) {
-                            "action" -> call(ctx, "mtop.taobao.idle.mini.game.task.complete", "1.0", data(
-                                "action" to t.optString("taskAction", ""),
-                                "appkey" to g.optString("appkey", ""),
-                                "payload" to JSONObject().put("value", value),
-                                "reportId" to java.util.UUID.randomUUID().toString(),
-                                "taskId" to taskId,
-                            ))
-                            "level", "duration" -> call(ctx, "mtop.taobao.idle.mini.game.task.complete", "1.0", data(
-                                "appkey" to g.optString("appkey", ""),
-                                "progressValue" to Num(value.toLong()),
-                                "reportId" to java.util.UUID.randomUUID().toString(),
-                                "taskId" to taskId,
-                            ))
-                            else -> {
-                                r.skip("赚币·" + title, "未识别类型：" + type)
-                                continue
-                            }
-                        }
-                        if (flag(res.opt("completed")) || res.optString("taskStatus") == "AWARD") {
-                            done++
-                            r.ok("赚币·" + title, "已上报")
-                        } else {
-                            r.skip("赚币·" + title, "上报未完成")
-                            continue
-                        }
-                    } catch (e: ApiError) {
-                        if (ApiInit.noteFailure(ctx, e.ret, e.message ?: "")) break
-                        r.skip("赚币·" + title, e.ret)
-                        continue
-                    }
-                }
-                try {
-                    val award = call(ctx, "mtop.taobao.idle.mini.game.task.award", "1.0", data("taskId" to taskId))
-                    if (flag(award.opt("awarded"))) {
-                        awarded++
-                        r.ok("赚币·" + title, "已领取")
-                    } else r.skip("赚币·" + title, "领奖未确认")
-                } catch (e: ApiError) {
-                    if (ApiInit.noteFailure(ctx, e.ret, e.message ?: "")) break
-                    r.skip("赚币·" + title, e.ret)
-                }
-                try { Thread.sleep(250L) } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
-                }
-            }
-        } catch (e: ApiError) {
-            r.skip("游戏赚币", "查询失败（" + e.ret + "）")
-        }
-        return intArrayOf(done, awarded)
-    }
-
-    /**
      * 主动拉一次用户数据（闲鱼币 / 现金红包 / 游戏币 / 等级）。
      *
      * 为什么需要它：这三个值以前只在「寻宝/现金/会员」链跑到时才写快照，
@@ -1394,361 +772,11 @@ object Chains {
     }
 
     /** 取 asac，失败返回空串（查询类接口大多允许空 asac，别因此整块跳过） */
-    private fun requireAsacQuiet(ctx: Context, scope: BusinessParams.Scope): String {
+    internal fun requireAsacQuiet(ctx: Context, scope: BusinessParams.Scope): String {
         return try {
             BusinessParams.resolve(ctx, scope)
         } catch (t: Throwable) {
             ""
-        }
-    }
-
-    // ================================================================ 4 寻宝地图    // ================================================================ 4 寻宝地图
-
-    /**
-     * 寻宝地图掷骰子。
-     *
-     * 关键（callbook 4.5）：
-     *   - locationBefore 必须等于 game.refresh 的 userInfo.location，防重放
-     *   - mapVersion 取 init 的 11
-     *   - diceNum=0 时先做任务攒骰子，不能硬掷
-     *   - 每掷一次位置就变，必须重新 refresh 再掷下一次
-     */
-    private fun treasure(ctx: Context, maxRolls: Int = 3): Result {
-        return rec(ctx, "treasure") {
-            treasureInner(ctx, maxRolls)
-        }
-    }
-
-    /** 寻宝地图的版本号：抓包里宿主一直传 11，改版时这里要跟着变 */
-    private const val MAP_VERSION = "11"
-
-    /** 背包里的可前进道具（`ROCKET_DICE` / `DOUBLE_DICE` 这类） */
-    private class DiceProp(
-        @JvmField val id: Int,
-        @JvmField val configId: Int,
-        @JvmField val type: String,
-        @JvmField val name: String,
-        @JvmField var amount: Int,
-    )
-
-    /**
-     * 读背包里的骰子类道具。
-     *
-     * 接口：`play.prop.list`，`{"bizCode":"coinMap","pageNumber":1,"pageSize":50}`
-     * （参数照抄抓包里宿主自己发的，bizCode 就是地图的 mapGroupCode）。
-     *
-     * 道具**不是**用 `play.prop.use` 消耗的 —— 骰子类直接在 roll 里带
-     * `diceId=configId` + `diceType=propType`（实测宿主 `diceId:2 / ROCKET_DICE`）。
-     */
-    private fun diceProps(ctx: Context, r: Result?): ArrayList<DiceProp> {
-        val out = ArrayList<DiceProp>()
-        try {
-            val res = call(
-                ctx, "mtop.taobao.idle.play.prop.list", "1.0",
-                data("bizCode" to "coinMap", "pageNumber" to 1, "pageSize" to 50),
-            )
-            val arr = res.optJSONArray("propInfos") ?: return out
-            for (i in 0 until arr.length()) {
-                val p = arr.optJSONObject(i) ?: continue
-                val amount = int(p.opt("amount"))
-                val type = p.optString("propType", "")
-                if (amount <= 0 || !type.endsWith("_DICE")) continue
-                out.add(
-                    DiceProp(
-                        int(p.opt("id")), int(p.opt("configId")), type,
-                        p.optString("name", type), amount,
-                    ),
-                )
-            }
-        } catch (e: ApiError) {
-            // 背包读不到不影响走步数，别把它记成失败
-            if (r != null) r.ok("背包", "读取失败（${e.ret}），本轮只用步数")
-        }
-        return out
-    }
-
-    /** 发一次 roll。`diceId` 只在用道具时带 —— 步数模式带上会被当成「用道具」 */
-    private fun rollMap(ctx: Context, location: Int, diceType: String, diceId: Int): JSONObject {
-        val body = if (diceId > 0) {
-            data(
-                "diceId" to Num(diceId.toLong()),
-                "diceType" to diceType,
-                "locationBefore" to Num(location.toLong()),
-                "mapVersion" to MAP_VERSION,
-                "outId" to Num(System.currentTimeMillis()),
-                "version" to 3,
-            )
-        } else {
-            data(
-                "diceType" to diceType,
-                "locationBefore" to Num(location.toLong()),
-                "mapVersion" to MAP_VERSION,
-                "outId" to Num(System.currentTimeMillis()),
-                "version" to 3,
-            )
-        }
-        return call(ctx, "mtop.taobao.idle.treasure.hunt.map.roll", "1.0", body)
-    }
-
-    /**
-     * 触发一条 oliver 任务。
-     *
-     * 前端有两套写法（`pages/home/index.js`）：
-     * ```
-     *   N7(e,t): {deliveryId:e, implId:t, sceneId:496, asac}
-     *   N9(e,t): {deliveryId:t, sceneId:e, asac}            ← 不带 implId
-     * ```
-     * 先用带 `implId` 的（更贴近宿主），只在 `COMMON_PARAM_ILLEGAL` 时退回不带的那种
-     * —— 这条错误正是「少传/传错字段」的表现，值得换一种形状再试一次。
-     */
-    private fun triggerTask(
-        ctx: Context,
-        scene: Int,
-        deliveryId: Long,
-        implId: String,
-    ): JSONObject {
-        if (implId.startsWith("other_36_")) {
-            return call(ctx, "mtop.taobao.pentaprism.scene.trigger", "1.0", data(
-                "deliveryId" to Num(deliveryId), "implId" to implId,
-                "sceneId" to Num(scene.toLong()),
-            ))
-        }
-        return call(ctx, "mtop.taobao.idle.task.uploadOliverTaskTrigger", "1.0", data(
-            "deliveryId" to deliveryId.toString(), "sceneId" to scene.toString(),
-            "implId" to Num(System.currentTimeMillis()),
-        ))
-    }
-
-    /** 读取实际绑定的闲鱼币组件实例。系统注册了接收器不代表桌面已添加。 */
-    private fun widgetInstalled(ctx: Context): Boolean = try {
-        val manager = android.appwidget.AppWidgetManager.getInstance(ctx)
-        val provider = android.content.ComponentName(ctx.packageName,
-            "com.taobao.fleamarket.widget.biz.fishcoin.FishCoinWidgetProvider")
-        manager.getAppWidgetIds(provider).isNotEmpty()
-    } catch (ignored: Exception) {
-        false
-    }
-
-    private fun refreshMap(ctx: Context): JSONObject? = try {
-        call(ctx, "mtop.taobao.idle.treasure.hunt.map.game.refresh", "1.0", data())
-            .optJSONObject("refreshGameData")?.optJSONObject("userInfo")
-    } catch (e: ApiError) {
-        null
-    }
-
-    private fun treasureInner(ctx: Context, maxRolls: Int): Result {
-        val r = Result("寻宝地图")
-        try {
-            val ui = refreshMap(ctx) ?: throw ApiError("NO_USERINFO", "刷新地图失败")
-            // 三种前进资源：步数（点宝贝攒的 remainStep）、骰子（任务给的 diceNum）、
-            // 背包道具（ROCKET_DICE / DOUBLE_DICE，roll 时带 diceId）。
-            var dice = int(ui.opt("diceNum"))
-            var steps = int(ui.opt("remainStep"))
-            var location = int(ui.opt("location"))
-            val coinBefore = int(ui.opt("coinNum"))
-            // 背包道具：骰子用完可能又掉新道具，所以下面每用掉一个就重读一次
-            var props = diceProps(ctx, r)
-            r.ok(
-                "状态",
-                "道具 " + props.size + " 种｜骰子 " + dice + "｜步数 " + steps +
-                    "｜位置 " + location + "｜闲鱼币 " + coinBefore,
-            )
-
-            var rolled = 0
-            var gained = 0
-            var byProp = 0
-            while (rolled < maxRolls) {
-                var type = ""
-                var id = 0
-                var from = ""
-                // 顺序：**先投骰子**（换步数）→ 再走步数 → 最后用道具。
-                // 前进本身会随机掉道具（多面骰/好运骰…），那些道具又能继续前进，
-                // 所以道具放在最后一环，走一轮就能把「骰子→步数→道具→再前进」串起来。
-                var p: DiceProp? = null
-                if (dice > 0) {
-                    type = "FORWARD_STEP"
-                    from = "骰子"
-                } else if (steps > 0) {
-                    type = "FORWARD_STEP"
-                    from = "步数"
-                } else {
-                    for (x in props) {
-                        if (x.amount > 0) {
-                            p = x
-                            break
-                        }
-                    }
-                    if (p != null) {
-                        type = p.type
-                        id = p.configId
-                        from = p.name
-                        p.amount = p.amount - 1
-                    } else {
-                        break
-                    }
-                }
-                val res = rollMap(ctx, location, type, id)
-                gained += int(res.opt("stepCount"))
-                rolled++
-                if (p != null) byProp++
-                // 位置变了，locationBefore 必须是新值 —— 不刷新下一次必然参数错
-                // 前进可能随机掉道具（多面骰/好运骰），用掉一个就重读背包，
-                // 否则新掉的道具这一轮永远用不上
-                if (p != null || byProp == 0) props = diceProps(ctx, null)
-                val ui2 = refreshMap(ctx) ?: break
-                val newLoc = int(ui2.opt("location"))
-                r.ok("前进", from + "：位置 " + location + " → " + newLoc + "（" + type + "）")
-                location = newLoc
-                dice = int(ui2.opt("diceNum"))
-                steps = int(ui2.opt("remainStep"))
-            }
-            if (rolled == 0) {
-                r.skip("前进", "没有道具、骰子、步数，先在任务中心攒")
-                r.state = "无可用资源"
-                return r
-            }
-            val uiAfter = refreshMap(ctx)
-            val coinAfter = int(uiAfter?.opt("coinNum"))
-            if (coinAfter > 0) UserData.coin(ctx, coinAfter)
-            r.ok(
-                "合计",
-                rolled.toString() + " 次（道具 " + byProp + " 次），前进 " + gained + " 步，剩余 " + steps + " 步" +
-                    if (coinAfter != coinBefore) "，闲鱼币 " + coinBefore + "→" + coinAfter else "",
-            )
-            r.state = "前进 " + rolled + " 次"
-        } catch (e: ApiError) {
-            r.fail("前进", e.message ?: e.ret)
-        }
-        return r
-    }
-
-    /**
-     * 圈数挑战池：`interact.cycle.challenge.info` → `...reward`。
-     *
-     * 档位表 `tierList[]` 带 `cycle` / `status`（`AWARD` 已领、`CHALLENGING` 当前、
-     * `LOCKED` 未解锁）。判据：**当前圈数 ≥ 档位圈数且不是 AWARD** 才领 ——
-     * 提前领只会拿到一个业务错误，白挨一次请求。
-     */
-    private fun cycle(ctx: Context): Result {
-        return rec(ctx, "cycle") {
-            val r = Result("圈数挑战池")
-            try {
-                val info = call(ctx, "mtop.idle.interact.cycle.challenge.info", "1.0", data())
-                val recordId = info.optString("recordId", "")
-                val cur = int(info.opt("currentCycle"))
-                val arr = info.optJSONArray("tierList")
-                if (arr == null || arr.length() == 0) {
-                    r.skip("查询", "没有档位信息")
-                    r.state = "无档位"
-                    return@rec r
-                }
-                var claimed = 0
-                for (i in 0 until arr.length()) {
-                    val t = arr.optJSONObject(i) ?: continue
-                    val cyc = int(t.opt("cycle"))
-                    val st = t.optString("status", "")
-                    if (st == "AWARD") {
-                        r.skip("第 " + cyc + " 圈", "已领")
-                        continue
-                    }
-                    if (cur < cyc) {
-                        r.skip("第 " + cyc + " 圈", "还差 " + (cyc - cur) + " 圈")
-                        continue
-                    }
-                    if (recordId.isEmpty()) {
-                        r.skip("第 " + cyc + " 圈", "缺 recordId")
-                        continue
-                    }
-                    try {
-                        call(
-                            ctx, "mtop.idle.interact.cycle.challenge.reward", "1.0",
-                            data(
-                                "cycle" to Num(cyc.toLong()),
-                                "recordId" to recordId,
-                            ),
-                        )
-                        claimed++
-                        r.ok("第 " + cyc + " 圈", t.optString("rewardTitle", "已领取"))
-                    } catch (e: ApiError) {
-                        if (e.ret.contains("AWARD") || e.ret.contains("ALREADY")) {
-                            r.skip("第 " + cyc + " 圈", "已领过")
-                        } else {
-                            r.skip("第 " + cyc + " 圈", e.ret)
-                        }
-                    }
-                }
-                r.state = if (claimed > 0) "领到 " + claimed + " 档" else "第 " + cur + " 圈，无可领"
-            } catch (e: ApiError) {
-                r.fail("查询", e.message ?: e.ret)
-            }
-            return@rec r
-        }
-    }
-
-    /**
-     * 背包：列出道具，**非骰子类直接使用**（`play.prop.use` 只发权益）。
-     *
-     * 骰子类不在这一条里用 —— 它们要在寻宝地图的 roll 里带 `diceId`，
-     * 由 [treasureInner] 自动消耗，这里只报数量。
-     */
-    private fun props(ctx: Context): Result {
-        return rec(ctx, "props") {
-            val r = Result("背包")
-            try {
-                val res = call(
-                    ctx, "mtop.taobao.idle.play.prop.list", "1.0",
-                    data("bizCode" to "coinMap", "pageNumber" to 1, "pageSize" to 50),
-                )
-                val arr = res.optJSONArray("propInfos")
-                if (arr == null || arr.length() == 0) {
-                    r.skip("查询", "背包是空的")
-                    r.state = "空"
-                    return@rec r
-                }
-                var used = 0
-                var diceN = 0
-                val diceNames = StringBuilder()
-                for (i in 0 until arr.length()) {
-                    val p = arr.optJSONObject(i) ?: continue
-                    val amount = int(p.opt("amount"))
-                    if (amount <= 0) continue
-                    val type = p.optString("propType", "")
-                    val name = p.optString("name", type)
-                    if (type.isEmpty()) {
-                        r.skip(name, "道具类型缺失，未使用")
-                        continue
-                    }
-                    if (type.endsWith("_DICE")) {
-                        diceN += amount
-                        diceNames.append(name).append("×").append(amount).append(' ')
-                        continue
-                    }
-                    try {
-                        call(
-                            ctx, "mtop.taobao.idle.play.prop.use", "1.0",
-                            data(
-                                "bizCode" to p.optString("bizCode", "coinMap"),
-                                "configId" to Num(int(p.opt("configId")).toLong()),
-                                "id" to Num(int(p.opt("id")).toLong()),
-                                "outId" to Num(System.currentTimeMillis()),
-                            ),
-                        )
-                        used++
-                        r.ok(name + "×" + amount, "已使用")
-                    } catch (e: ApiError) {
-                        r.skip(name + "×" + amount, "用不了（" + e.ret + "）")
-                    }
-                }
-                if (diceN > 0) r.ok("骰子类", diceNames.toString().trim() + "，由寻宝地图使用")
-                r.state = when {
-                    used > 0 -> "用了 " + used + " 种"
-                    diceN > 0 -> "骰子 " + diceN + " 个待用"
-                    else -> "无可使用道具"
-                }
-            } catch (e: ApiError) {
-                r.fail("查询", e.message ?: e.ret)
-            }
-            return@rec r
         }
     }
 
@@ -1778,7 +806,7 @@ object Chains {
     }
 
     /** 任务中心场景 id：496 = 闲鱼币任务中心（抓包实测，全库唯一） */
-    private const val TASK_SCENE = 496
+    internal const val TASK_SCENE = 496
 
     /**
      * 现金红包页用的是**同一套 oliver 任务**，只是 sceneId 不同。
@@ -1787,15 +815,15 @@ object Chains {
      * （`cash.main` 里的 timeTask 就是它），times 1/2。所以「现金任务链」
      * 不是新接口，而是同一套链换个 scene。
      */
-    private const val CASH_SCENE = 7022
+    internal const val CASH_SCENE = 7022
 
     /** 现金红包页任务所在的 pentaprism 场景（抓包实测） */
-    private const val CASH_SCENE_PENTA = 7066
+    internal const val CASH_SCENE_PENTA = 7066
 
     /** 闲鱼会员中心的任务活动 id（抓包实证：oliver.show activityId=102178） */
-    private const val MEMBER_ACTIVITY = "102178"
+    internal const val MEMBER_ACTIVITY = "102178"
 
-    private fun tasksInner(ctx: Context, scene: Int = TASK_SCENE): Result {
+    internal fun tasksInner(ctx: Context, scene: Int = TASK_SCENE): Result {
         val r = Result("任务领奖")
         val list = try {
             queryOliverList(ctx, scene)
@@ -2209,7 +1237,7 @@ object Chains {
     }
 
     /** 等待上限：超过这个剩余秒数的倒计时任务不等待（1h 得 3 步那种留给页面自己跑） */
-    private const val WAIT_LIMIT_SEC = 90
+    internal const val WAIT_LIMIT_SEC = 90
 
     /**
      * 单条任务最多点几次。
@@ -2219,13 +1247,26 @@ object Chains {
      * 一次点满 10 次要 12 秒，两条任务就把整轮拖到半分钟。
      * 差得超过这个数的本轮先不做，下一轮接着推进。
      */
-    private const val MAX_CLICKS = 40
+    internal const val MAX_CLICKS = 40
 
     /** 单轮各链写请求预算：尽量一轮做完，仍留间隔避免扎堆。 */
-    private const val W_COUNTDOWN = 160
-    private const val W_CASH = 60
-    private const val W_GAME_COIN = 160
-    private const val W_GAME_CHANNEL = 60
+    internal const val W_COUNTDOWN = 160
+    internal const val W_CASH = 60
+    internal const val W_CASH_OPEN = 120
+    internal const val W_PROP_USE = 40
+    internal const val W_GAME_COIN = 160
+    internal const val W_GAME_CHANNEL = 60
+
+    /**
+     * 寻宝地图单轮 roll 安全上限。
+     *
+     * 以前固定 8 次，骰子/步数多的时候一轮跑完还剩一堆没花掉。
+     * 现在按「资源用尽」自然退出，这里只防异常情况下无限循环。
+     */
+    internal const val W_TREASURE = 120
+
+    /** 寻宝地图单轮时间预算：避免异常时长时间占住执行线程 */
+    internal const val TREASURE_BUDGET_MS = 180_000L
 
     /** 一条待执行任务：id、标题、需等待秒数、需点几次、已点几次 */
     private class Target(
@@ -2247,7 +1288,15 @@ object Chains {
         @JvmField val implId: String,
     )
 
-    private fun countdownInner(ctx: Context, scene: Int = TASK_SCENE, cashWaitSec: Int = -1): Result {
+    /** 任务推进计数：writes / progressed / completed / awards */
+    private class Counters {
+        @JvmField var writes = 0
+        @JvmField var progressed = 0
+        @JvmField var completed = 0
+        @JvmField var awards = 0
+    }
+
+    internal fun countdownInner(ctx: Context, scene: Int = TASK_SCENE, cashWaitSec: Int = -1): Result {
         val r = Result("任务触发")
         // ---- 1. 拉任务列表 ----
         val list = try {
@@ -2256,6 +1305,8 @@ object Chains {
             r.fail("查询任务", e.message ?: e.ret)
             return r
         }
+        // 等待类任务的 deadline 以列表返回时刻为基准，后面做其它任务的时间也计入等待
+        val listAt = System.currentTimeMillis()
         val arr = list.optJSONArray("taskList")
         if (arr == null || arr.length() == 0) {
             r.skip("查询任务", "任务列表为空")
@@ -2392,6 +1443,17 @@ object Chains {
                 r.skip(title, "请在签到页按提示完成，奖励同步后可自动领取")
             }
         }
+        // 需要等待的任务排到最后：先处理即时任务，等待时间与它们重叠
+        if (targets.size > 1) {
+            val immediate = ArrayList<Target>()
+            val waiting = ArrayList<Target>()
+            for (t in targets) if (t.waitSec > 0) waiting.add(t) else immediate.add(t)
+            if (waiting.isNotEmpty() && immediate.isNotEmpty()) {
+                immediate.addAll(waiting)
+                targets.clear()
+                targets.addAll(immediate)
+            }
+        }
         r.ok(
             "查询任务",
             "${targets.size} 项可自动推进 · $needsAction 项需操作或确认" +
@@ -2412,99 +1474,26 @@ object Chains {
         val benefitAsac = requireAsac(ctx, r, "领奖", BusinessParams.TASK_BENEFIT) ?: return r
 
         // 每个任务按最新状态推进：先上报，只有 AWARD 才领，再回读决定是否继续。
-        var progressed = 0
-        var completed = 0
-        var awards = 0
-        var writes = 0
+        val c = Counters()
         for (tg in targets) {
-            if (writes >= W_COUNTDOWN || ApiInit.paused(ctx) || Thread.currentThread().isInterrupted) break
-            val key = blackKey(tg.deliveryId, scene)
-            var current = queryOliverTask(ctx, scene, tg.deliveryId)
-            if (current == null) continue
+            if (c.writes >= W_COUNTDOWN || ApiInit.paused(ctx) || Thread.currentThread().isInterrupted) break
             if (tg.waitSec > 0) {
-                RunProgress.step("等待 ${tg.waitSec} 秒（模拟页面停留）")
-                r.ok(tg.title, "等待 ${tg.waitSec} 秒")
-                try { Thread.sleep(tg.waitSec * 1000L + 1500L) } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    r.skip(tg.title, "执行已中断")
-                    break
+                val due = listAt + tg.waitSec * 1000L + 1500L
+                val remainMs = due - System.currentTimeMillis()
+                if (remainMs > 0) {
+                    // 不在 chain 内等：登记进队列，等本轮其它链跑完后再收尾，等待时间被其它工作抵扣
+                    val waitSec = (remainMs + 999) / 1000
+                    r.skip(tg.title, "等待 " + waitSec + " 秒，已排到本轮其它任务之后")
+                    waitQueue.add(WaitJob(due, ctx, scene, tg, benefitAsac))
+                    continue
                 }
+                r.ok(tg.title, "等待已与其它任务重叠，无需再等")
             }
-            var attempts = 0
-            var advanced = false
-            while (writes < W_COUNTDOWN && current != null && !ApiInit.paused(ctx)) {
-                val state = current.optString("idleTaskStatus", "")
-                if (state == "COMPLETE") { completed++; break }
-                if (state != "ACCEPTED" && state != "AWARD") break
-                val before = current.optJSONObject("progressDTO")?.optInt("times", 0) ?: 0
-                try {
-                    if (state == "AWARD") {
-                        writes++
-                        val reply = call(ctx, "mtop.taobao.idle.task.getolivertaskbenefit", "1.0", data(
-                            "asac" to benefitAsac, "deliveryId" to Num(tg.deliveryId),
-                            "sceneId" to Num(scene.toLong()), "fromToken" to current.optString("fromToken", ""),
-                        ))
-                        pauseTaskStep()
-                        val after = queryOliverTask(ctx, scene, tg.deliveryId)
-                        if (after == null) {
-                            awards++
-                            completed++
-                            r.ok(tg.title, "领奖后重新查询，任务已从列表移除")
-                            break
-                        }
-                        val nextState = after.optString("idleTaskStatus", "")
-                        if (nextState == "AWARD") {
-                            r.skip(tg.title, "领奖后仍待领，本轮不重发")
-                            break
-                        }
-                        if (nextState == "COMPLETE" || nextState == "ACCEPTED") {
-                            awards++
-                            r.ok(tg.title, "已领取本次奖励，回读 $nextState")
-                        } else {
-                            r.skip(tg.title, "领奖结果待确认（$nextState）")
-                            break
-                        }
-                        current = after
-                        continue
-                    }
-                    if (attempts >= MAX_CLICKS) { r.skip(tg.title, "已达本轮上报上限，后续轮继续"); break }
-                    if (ParamGuard.blocked(ctx, key)) { r.skip(tg.title, "当天参数拒绝冷却"); break }
-                    attempts++
-                    writes++
-                    val report = if (tg.title.contains("桌面")) {
-                        call(ctx, "mtop.taobao.idle.coin.widget", "1.0", data(
-                            "apiName" to "mtop.taobao.idle.coin.widget", "apiVersioin" to "1.0",
-                            "brand" to android.os.Build.BRAND, "platform" to "Android",
-                            "osVersion" to android.os.Build.VERSION.RELEASE, "originJson" to false,
-                        ))
-                    } else triggerTask(ctx, scene, tg.deliveryId, current.optString("implId", ""))
-                    pauseTaskStep()
-                    val after = queryOliverTask(ctx, scene, tg.deliveryId)
-                    if (after == null) { r.skip(tg.title, "上报已提交，任务回读缺失，本轮不重发"); break }
-                    val times = after.optJSONObject("progressDTO")?.optInt("times", 0) ?: 0
-                    val nextState = after.optString("idleTaskStatus", "")
-                    if (times <= before && nextState == "ACCEPTED") {
-                        r.skip(tg.title, "上报后进度未增加，本轮停止；不记参数拒绝")
-                        break
-                    }
-                    if (times > before) {
-                        if (!advanced) { progressed++; advanced = true }
-                        r.ok(tg.title, "进度 $before → $times")
-                    }
-                    current = after
-                } catch (e: ApiError) {
-                    if (ApiInit.paused(ctx)) { r.skip(tg.title, "触发暂停，停止剩余任务"); break }
-                    if (e.ret.contains("PARAM_ILLEGAL")) {
-                        ParamGuard.mark(ctx, key)
-                        r.skip(tg.title, "该任务参数被拒，本日冷却（${e.ret}）")
-                    } else r.skip(tg.title, "${e.ret}，本轮停止且不重复提交")
-                    break
-                }
-            }
+            runCountdownTarget(ctx, scene, tg, r, c, benefitAsac)
         }
         if (ApiInit.paused(ctx) || Thread.currentThread().isInterrupted) {
             r.skip("执行", "已停止剩余请求")
-            r.state = "推进 $progressed 项 · 领 $awards 次 · 已暂停"
+            r.state = "推进 ${c.progressed} 项 · 领 ${c.awards} 次 · 已暂停"
             return r
         }
         val latest = queryOliverList(ctx, scene).optJSONArray("taskList")
@@ -2516,10 +1505,127 @@ object Chains {
                 "AWARD" -> ready++
             }
         }
-        r.ok("回读", "完成 $completed 项，推进 $progressed 项，领奖 $awards 次；待完成 $left，待领 $ready")
-        r.state = "完成 $completed 项 · 领 $awards 次 · 剩 $left 项" +
+        r.ok("回读", "完成 ${c.completed} 项，推进 ${c.progressed} 项，领奖 ${c.awards} 次；待完成 $left，待领 $ready")
+        r.state = "完成 ${c.completed} 项 · 领 ${c.awards} 次 · 剩 $left 项" +
             if (needsAction > 0) "（$needsAction 项待操作或确认）" else ""
         return r
+    }
+
+    /** 单条 oliver 任务的推进（从 countdownInner 抽出来，方便延迟执行复用）。 */
+    private fun runCountdownTarget(
+        ctx: Context, scene: Int, tg: Target, r: Result, c: Counters, benefitAsac: String,
+    ) {
+        val key = blackKey(tg.deliveryId, scene)
+        var current = queryOliverTask(ctx, scene, tg.deliveryId)
+        if (current == null) return
+        var attempts = 0
+        var advanced = false
+        while (c.writes < W_COUNTDOWN && current != null && !ApiInit.paused(ctx)) {
+            val state = current.optString("idleTaskStatus", "")
+            if (state == "COMPLETE") { c.completed++; break }
+            if (state != "ACCEPTED" && state != "AWARD") break
+            val before = current.optJSONObject("progressDTO")?.optInt("times", 0) ?: 0
+            try {
+                if (state == "AWARD") {
+                    c.writes++
+                    val reply = call(ctx, "mtop.taobao.idle.task.getolivertaskbenefit", "1.0", data(
+                        "asac" to benefitAsac, "deliveryId" to Num(tg.deliveryId),
+                        "sceneId" to Num(scene.toLong()), "fromToken" to current.optString("fromToken", ""),
+                    ))
+                    pauseTaskStep()
+                    val after = queryOliverTask(ctx, scene, tg.deliveryId)
+                    if (after == null) {
+                        c.awards++
+                        c.completed++
+                        r.ok(tg.title, "领奖后重新查询，任务已从列表移除")
+                        break
+                    }
+                    val nextState = after.optString("idleTaskStatus", "")
+                    if (nextState == "AWARD") {
+                        r.skip(tg.title, "领奖后仍待领，本轮不重发")
+                        break
+                    }
+                    if (nextState == "COMPLETE" || nextState == "ACCEPTED") {
+                        c.awards++
+                        r.ok(tg.title, "已领取本次奖励，回读 $nextState")
+                    } else {
+                        r.skip(tg.title, "领奖结果待确认（$nextState）")
+                        break
+                    }
+                    current = after
+                    continue
+                }
+                if (attempts >= MAX_CLICKS) { r.skip(tg.title, "已达本轮上报上限，后续轮继续"); break }
+                if (ParamGuard.blocked(ctx, key)) { r.skip(tg.title, "当天参数拒绝冷却"); break }
+                attempts++
+                c.writes++
+                val report = if (tg.title.contains("桌面")) {
+                    call(ctx, "mtop.taobao.idle.coin.widget", "1.0", data(
+                        "apiName" to "mtop.taobao.idle.coin.widget", "apiVersioin" to "1.0",
+                        "brand" to android.os.Build.BRAND, "platform" to "Android",
+                        "osVersion" to android.os.Build.VERSION.RELEASE, "originJson" to false,
+                    ))
+                } else triggerTask(ctx, scene, tg.deliveryId, current.optString("implId", ""))
+                pauseTaskStep()
+                val after = queryOliverTask(ctx, scene, tg.deliveryId)
+                if (after == null) { r.skip(tg.title, "上报已提交，任务回读缺失，本轮不重发"); break }
+                val times = after.optJSONObject("progressDTO")?.optInt("times", 0) ?: 0
+                val nextState = after.optString("idleTaskStatus", "")
+                if (times <= before && nextState == "ACCEPTED") {
+                    r.skip(tg.title, "上报后进度未增加，本轮停止；不记参数拒绝")
+                    break
+                }
+                if (times > before) {
+                    if (!advanced) { c.progressed++; advanced = true }
+                    r.ok(tg.title, "进度 $before → $times")
+                }
+                current = after
+            } catch (e: ApiError) {
+                if (ApiInit.paused(ctx)) { r.skip(tg.title, "触发暂停，停止剩余任务"); break }
+                if (e.ret.contains("PARAM_ILLEGAL")) {
+                    ParamGuard.mark(ctx, key)
+                    r.skip(tg.title, "该任务参数被拒，本日冷却（${e.ret}）")
+                } else r.skip(tg.title, "${e.ret}，本轮停止且不重复提交")
+                break
+            }
+        }
+    }
+
+    /** 需要等待的 oliver 任务：等到 dueAt 再收尾，把等待和本轮其它链的执行时间重叠。 */
+    private class WaitJob(
+        @JvmField val dueAt: Long,
+        @JvmField val ctx: Context,
+        @JvmField val scene: Int,
+        @JvmField val tg: Target,
+        @JvmField val benefitAsac: String,
+    )
+
+    private val waitQueue = ArrayList<WaitJob>()
+
+    private fun runDeferredWaits() {
+        while (waitQueue.isNotEmpty()) {
+            var idx = 0
+            for (i in 1 until waitQueue.size) {
+                if (waitQueue[i].dueAt < waitQueue[idx].dueAt) idx = i
+            }
+            val job = waitQueue.removeAt(idx)
+            val left = job.dueAt - System.currentTimeMillis()
+            if (left > 0) {
+                try { Thread.sleep(left) } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            if (ApiInit.paused(job.ctx) || Thread.currentThread().isInterrupted) break
+            val r2 = Result("任务触发")
+            try {
+                runCountdownTarget(job.ctx, job.scene, job.tg, r2, Counters(), job.benefitAsac)
+            } catch (t: Throwable) {
+                r2.skip(job.tg.title, "延迟执行异常 " + t.javaClass.simpleName)
+            }
+            ChainHistory.record(job.ctx, "countdown", r2)
+        }
+        waitQueue.clear()
     }
 
     private fun queryOliverList(ctx: Context, scene: Int): JSONObject = call(
@@ -2613,6 +1719,7 @@ object Chains {
     private fun executePlan(ctx: Context, name: String): List<Result> {
         val out = ArrayList<Result>()
         var ran = false
+        waitQueue.clear()
         for (entry in ChainPlan.select(name)) {
             // 每条链启动前读取开关：已开始的链不会被强行中断，尚未开始的会跳过。
             if (!entry.isEnabled(ctx)) {
@@ -2647,13 +1754,18 @@ object Chains {
                     "circle" -> circle(ctx)
                     "forest" -> forest(ctx)
                     "challenge" -> challenge(ctx)
-                    "treasure" -> treasure(ctx, 8)
+                    "treasure" -> treasure(ctx, W_TREASURE)
                     "cycle" -> cycle(ctx)
                     "props" -> props(ctx)
                     "experience" -> experience(ctx)
                     else -> throw IllegalArgumentException("未知功能：${entry.id}")
                 }
             }
+        }
+        // 等待型任务（倒计时/停留）在这里统一收尾：已到点的直接做，没到点的只补剩余等待
+        if (waitQueue.isNotEmpty() && !ApiInit.paused(ctx) && !Thread.currentThread().isInterrupted) {
+            RunProgress.step("处理到点的等待任务")
+            runDeferredWaits()
         }
         // 在所有奖励处理后刷新快照；暂停/中断后不能再发查询请求。
         if (ran && !ApiInit.paused(ctx) && !Thread.currentThread().isInterrupted) {

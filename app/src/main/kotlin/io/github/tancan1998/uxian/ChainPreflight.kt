@@ -54,9 +54,9 @@ object ChainPreflight {
     private fun checkTreasure(ctx: Context): Check {
         val ids = arrayOf("treasure")
         return try {
-            val dice = Chains.peekTreasure(ctx)
-            if (dice > 0) Check("寻宝地图", true, "", ids) else Check(
-                "寻宝地图", false, "当前骰子为 0。先完成任务中心的骰子奖励任务", ids,
+            val res = Chains.peekTreasure(ctx)
+            if (res[0] > 0 || res[1] > 0 || res[2] > 0) Check("寻宝地图", true, "", ids) else Check(
+                "寻宝地图", false, "当前没有骰子、步数或骰子道具。先完成任务中心的骰子奖励任务", ids,
             )
         } catch (t: Throwable) {
             Check("寻宝地图", false, "查询失败：" + t.javaClass.simpleName, ids)
