@@ -30,7 +30,7 @@ object ChainPlan {
         add(Entry("circle", "圈子签到与进度", "签到并查看圈子任务完成情况", false))
         add(Entry("forest", "森林日常", "收能量、喂养及答题", false))
         add(Entry("challenge", "多日挑战领奖", "活动开放时检查并领取已达成档位"))
-        add(Entry("treasure", "寻宝前进", "使用骰子和步数，最多前进 8 次"))
+        add(Entry("treasure", "寻宝前进", "使用骰子、步数和道具，直到用完"))
         add(Entry("cycle", "7 天圈数挑战", "领取已达成的圈数档位奖励"))
         add(Entry("props", "使用背包道具", "使用非骰子道具"))
         add(Entry("experience", "领取活跃经验", "领取等级页的活跃经验"))

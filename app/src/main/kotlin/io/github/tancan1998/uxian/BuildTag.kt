@@ -13,10 +13,10 @@ object BuildTag {
 
     /** @BUILD_STAMP@ 由构建脚本替换 */
     @JvmField
-    var STAMP: String = "1106-171837"
+    var STAMP: String = "0101-072745"
 
     // 与 APK 清单从同一份 release.json 生成，宿主隐藏模块包时仍可显示。
-    private const val VERSION_NAME = ""
+    private const val VERSION_NAME = "1.7"
 
     fun versionName(ctx: Context): String = VERSION_NAME.ifEmpty {
         try {

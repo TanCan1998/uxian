@@ -533,7 +533,7 @@
    "intent": "寻宝地图掷骰子",
    "cat": "游戏",
    "layer": "h5",
-   "note": "闲鱼币大地图核心。locationBefore 用 game.refresh 的 userInfo.location（防重放）；mapVersion 用 init 的 11；outId=毫秒时间戳；version 固定 3。diceType: FORWARD_STEP 普通 / SURFACE12_DICE 十二面骰（需 diceId=prop.list 的道具id）。",
+   "note": "闲鱼币大地图核心。locationBefore 用 game.refresh 的 userInfo.location（防重放）；mapVersion 每轮从 init 的 mapResource[].mapVersion 现读（2027-01-01 实测 38；写死旧值会报 FAIL_BIZ_MAP_VERSION_NOT_MATCH）；outId=毫秒时间戳；version 固定 3。diceType: FORWARD_STEP 普通 / SURFACE12_DICE 十二面骰（需 diceId=prop.list 的道具id）。",
    "respFields": {
     "contentList": "路径上每个奖励格（contentType=coin, rewardNum）",
     "addPoint": "本次所得积分"
@@ -541,7 +541,7 @@
    "reqFields": {
     "diceType": "FORWARD_STEP=普通步进 / SURFACE12_DICE=十二面骰（需同时给 diceId）",
     "locationBefore": "掷之前的格位，必须等于 game.refresh 的 userInfo.location（防重放）",
-    "mapVersion": "地图版本，来自 map.init 的 mapResource[].mapVersion（当前 \"11\"）",
+    "mapVersion": "地图版本，来自 map.init 的 mapResource[].mapVersion（每轮现读，2027-01-01 实测 \"38\"）",
     "outId": "幂等键，当前毫秒时间戳",
     "version": "协议版本，固定 3",
     "diceId": "（仅十二面骰）道具实例 id，来自 play.prop.list 的 propInfos[].id",
